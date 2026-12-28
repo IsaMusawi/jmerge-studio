@@ -6,6 +6,7 @@ import com.formdev.flatlaf.FlatLightLaf;
 import com.jmerge.core.FolderSyncEngine;
 import com.jmerge.integrations.DatabaseManager;
 import com.jmerge.integrations.ScmClient;
+import com.jmerge.ui.dialogs.QueueDialog;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -22,6 +23,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
@@ -30,6 +32,8 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.event.WindowAdapter;
@@ -44,21 +48,28 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainWindow extends JFrame {
+    private static final String CARD_HOME = "HOME";
+    private static final String CARD_TABS = "TABS";
+
     private final DatabaseManager db;
     private final JTabbedPane tabs = new JTabbedPane();
+    private final CardLayout centerCards = new CardLayout();
+    private final JPanel centerDeck = new JPanel(centerCards);
+    private final JPanel welcomePanel = new JPanel(new GridBagLayout());
+
     private final JPanel loadingOverlay = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 6));
     private final JProgressBar statusProgress = new JProgressBar();
     private final JLabel statusLabel = new JLabel("Siap");
     private final JLabel statusDot = new JLabel("●");
     private final JPanel statusBar = new JPanel();
 
-    private final FolderCompareView folderView = new FolderCompareView();
-    private final DiffEditorView twoWayView = new DiffEditorView(false, true);
-    private final DiffEditorView threeWayView = new DiffEditorView(true, false);
-    private final MediaCompareView mediaView = new MediaCompareView();
     private final List<FolderCompareView> managedFolderViews = new ArrayList<>();
-
     private Path appRoot = Path.of("").toAbsolutePath();
+
+    private int folderSessionCount = 0;
+    private int twoWaySessionCount = 0;
+    private int threeWaySessionCount = 0;
+    private int mediaSessionCount = 0;
 
     public MainWindow(DatabaseManager db) {
         super("JMerge Studio");
@@ -67,44 +78,28 @@ public class MainWindow extends JFrame {
         setSize(1280, 820);
         setLocationRelativeTo(null);
 
-        folderView.setStatusListener(this::setLoading);
-        folderView.setOnOpenFileDiff(this::openClosableFileTab);
-        managedFolderViews.add(folderView);
-        twoWayView.setStatusListener(this::setLoading);
-        threeWayView.setStatusListener(this::setLoading);
-        mediaView.setStatusListener(this::setLoading);
-
         RibbonBar ribbon = new RibbonBar(
-            e -> {
-                tabs.setSelectedComponent(folderView);
-                folderView.promptOpenSourceAndTarget();
-            },
-            e -> {
-                tabs.setSelectedComponent(twoWayView);
-                twoWayView.promptOpenAll();
-            },
-            e -> {
-                tabs.setSelectedComponent(threeWayView);
-                threeWayView.promptOpenAll();
-            },
-            e -> {
-                tabs.setSelectedComponent(mediaView);
-                mediaView.promptOpenFiles();
-            },
+            e -> openNewFolderSession(false),
+            e -> openNewTwoWaySession(false),
+            e -> openNewThreeWaySession(false),
+            e -> openNewMediaSession(false),
             e -> openScmFromRibbon(),
             e -> toggleTheme(),
             e -> loadingOverlay.setVisible(true)
         );
         add(ribbon, BorderLayout.NORTH);
 
-        // Modern Tab Styling (FlatLaf)
         tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_TYPE, FlatClientProperties.TABBED_PANE_TAB_TYPE_UNDERLINED);
         tabs.putClientProperty(FlatClientProperties.TABBED_PANE_SHOW_TAB_SEPARATORS, false);
         tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_HEIGHT, 36);
         tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_INSETS, new Insets(4, 14, 4, 14));
         tabs.setFont(tabs.getFont().deriveFont(Font.PLAIN, 12.5f));
 
-        // Loading Overlay
+        buildWelcomePanel();
+        centerDeck.add(welcomePanel, CARD_HOME);
+        centerDeck.add(tabs, CARD_TABS);
+        centerCards.show(centerDeck, CARD_HOME);
+
         loadingOverlay.setBackground(new Color(30, 41, 59, 230));
         JLabel overlayText = new JLabel("Memuat sesi...");
         overlayText.setForeground(Color.WHITE);
@@ -116,11 +111,10 @@ public class MainWindow extends JFrame {
         loadingOverlay.setVisible(false);
 
         JPanel centerWrap = new JPanel(new BorderLayout());
-        centerWrap.add(tabs, BorderLayout.CENTER);
+        centerWrap.add(centerDeck, BorderLayout.CENTER);
         centerWrap.add(loadingOverlay, BorderLayout.SOUTH);
         add(centerWrap, BorderLayout.CENTER);
 
-        // Modern Status Bar
         statusBar.setLayout(new BoxLayout(statusBar, BoxLayout.X_AXIS));
         statusDot.setForeground(new Color(34, 197, 94));
         statusDot.setFont(statusDot.getFont().deriveFont(10f));
@@ -148,18 +142,6 @@ public class MainWindow extends JFrame {
         statusBar.add(Box.createHorizontalStrut(6));
         add(statusBar, BorderLayout.SOUTH);
 
-        addLockedTab("Folder", TabIcon.FOLDER, folderView);
-        addLockedTab("Two-Way", TabIcon.TWO_WAY, twoWayView);
-        addLockedTab("Three-Way", TabIcon.THREE_WAY, threeWayView);
-        addLockedTab("Media", TabIcon.MEDIA, mediaView);
-
-        JPanel queuePlaceholder = new JPanel(new BorderLayout());
-        queuePlaceholder.add(
-            new JLabel("Antrean perbandingan (QueueDialog) belum diaktifkan.", JLabel.CENTER),
-            BorderLayout.CENTER
-        );
-        addLockedTab("Queue", TabIcon.QUEUE, queuePlaceholder);
-
         applyWindowTheme();
 
         addWindowListener(new WindowAdapter() {
@@ -170,6 +152,55 @@ public class MainWindow extends JFrame {
                 }
             }
         });
+    }
+
+    private void buildWelcomePanel() {
+        welcomePanel.removeAll();
+        JPanel card = new JPanel(new BorderLayout(0, 18));
+        card.setBorder(BorderFactory.createEmptyBorder(28, 32, 28, 32));
+        card.setOpaque(false);
+
+        JPanel header = new JPanel();
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        header.setOpaque(false);
+
+        JLabel title = new JLabel("New Session — JMerge Studio");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
+        title.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel subtitle = new JLabel("Pilih jenis perbandingan terlebih dahulu. Anda dapat memilih file, folder, atau Git langsung di dalam tampilan.");
+        subtitle.setFont(subtitle.getFont().deriveFont(Font.PLAIN, 13f));
+        subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        header.add(title);
+        header.add(Box.createVerticalStrut(6));
+        header.add(subtitle);
+
+        JPanel grid = new JPanel(new GridLayout(0, 3, 14, 14));
+        grid.setOpaque(false);
+        grid.add(createSessionButton("Folder Compare", "Bandingkan folder lokal, arsip .zip/.tar, atau Git", TabIcon.FOLDER, e -> openNewFolderSession(false)));
+        grid.add(createSessionButton("Two-Way File", "Bandingkan dua file (Left ↔ Right)", TabIcon.TWO_WAY, e -> openNewTwoWaySession(false)));
+        grid.add(createSessionButton("Three-Way Merge", "Gabungkan tiga file (Left | Base | Right)", TabIcon.THREE_WAY, e -> openNewThreeWaySession(false)));
+        grid.add(createSessionButton("Media / Binary", "Pixel diff gambar & hex dump file biner", TabIcon.MEDIA, e -> openNewMediaSession(false)));
+        grid.add(createSessionButton("Queue", "Kelola antrean file/folder untuk dipasangkan", TabIcon.QUEUE, e -> openNewQueueSession()));
+        grid.add(createSessionButton("Git / SCM", "Clone repositori remote atau pilih revisi lokal", TabIcon.FOLDER, e -> openScmFromRibbon()));
+
+        card.add(header, BorderLayout.NORTH);
+        card.add(grid, BorderLayout.CENTER);
+        welcomePanel.add(card);
+    }
+
+    private JButton createSessionButton(String title, String desc, TabIcon icon, java.awt.event.ActionListener action) {
+        JButton btn = new JButton("<html><center><b>" + title + "</b><br><span style='font-size:10px;opacity:0.8'>" + desc + "</span></center></html>", new SimpleTabIcon(icon));
+        btn.setPreferredSize(new Dimension(230, 92));
+        btn.setFocusPainted(false);
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.setHorizontalTextPosition(JButton.CENTER);
+        btn.setVerticalTextPosition(JButton.BOTTOM);
+        btn.setIconTextGap(8);
+        btn.putClientProperty(FlatClientProperties.STYLE, "arc: 12; margin: 10,12,10,12;");
+        btn.addActionListener(action);
+        return btn;
     }
 
     private void applyWindowTheme() {
@@ -193,9 +224,66 @@ public class MainWindow extends JFrame {
         }
     }
 
+    private FolderCompareView openNewFolderSession(boolean promptOpen) {
+        folderSessionCount++;
+        String title = folderSessionCount == 1 ? "Folder" : "Folder " + folderSessionCount;
+        FolderCompareView fv = createManagedFolderTab(title);
+        if (promptOpen) {
+            fv.promptOpenSourceAndTarget();
+        }
+        return fv;
+    }
+
+    private DiffEditorView openNewTwoWaySession(boolean promptOpen) {
+        twoWaySessionCount++;
+        String title = twoWaySessionCount == 1 ? "Two-Way" : "Two-Way " + twoWaySessionCount;
+        // Revisi #1: leftReadOnly = false agar Source & Target bisa diubah dan di-paste Ctrl+V
+        DiffEditorView dv = new DiffEditorView(false, false);
+        dv.setStatusListener(this::setLoading);
+        addClosableTab(title, TabIcon.TWO_WAY, dv, null);
+        if (promptOpen) {
+            dv.promptOpenAll();
+        }
+        return dv;
+    }
+
+    private DiffEditorView openNewThreeWaySession(boolean promptOpen) {
+        threeWaySessionCount++;
+        String title = threeWaySessionCount == 1 ? "Three-Way" : "Three-Way " + threeWaySessionCount;
+        DiffEditorView dv = new DiffEditorView(true, false);
+        dv.setStatusListener(this::setLoading);
+        addClosableTab(title, TabIcon.THREE_WAY, dv, null);
+        if (promptOpen) {
+            dv.promptOpenAll();
+        }
+        return dv;
+    }
+
+    private MediaCompareView openNewMediaSession(boolean promptOpen) {
+        mediaSessionCount++;
+        String title = mediaSessionCount == 1 ? "Media" : "Media " + mediaSessionCount;
+        MediaCompareView mv = new MediaCompareView();
+        mv.setStatusListener(this::setLoading);
+        addClosableTab(title, TabIcon.MEDIA, mv, null);
+        if (promptOpen) {
+            mv.promptOpenFiles();
+        }
+        return mv;
+    }
+
+    private void openNewQueueSession() {
+        QueueDialog.QueuePanel qp = new QueueDialog.QueuePanel(db, (left, right, folderMode) -> {
+            if (folderMode) {
+                openNewFolderSession(false).loadPaths(left.toString(), right.toString());
+            } else {
+                openNewTwoWaySession(false).loadFiles(left, null, right);
+            }
+        });
+        addClosableTab("Queue", TabIcon.QUEUE, qp, null);
+    }
+
     private void openScmFromRibbon() {
-        tabs.setSelectedComponent(folderView);
-        folderView.openScmDialog();
+        openNewFolderSession(false);
     }
 
     private FolderCompareView createManagedFolderTab(String title) {
@@ -204,21 +292,22 @@ public class MainWindow extends JFrame {
         fv.setStatusListener(this::setLoading);
         fv.setOnOpenFileDiff(this::openClosableFileTab);
         managedFolderViews.add(fv);
-        addLockedTab(title, TabIcon.FOLDER, fv);
-        tabs.setSelectedComponent(fv);
+        addClosableTab(title, TabIcon.FOLDER, fv, () -> {
+            fv.disposeTempClones();
+            managedFolderViews.remove(fv);
+        });
         return fv;
     }
 
-    private void addLockedTab(String title, TabIcon iconType, JPanel panel) {
-        tabs.addTab(title, new SimpleTabIcon(iconType), panel);
-    }
-
-    private void addClosableTab(String title, JPanel panel) {
+    private void addClosableTab(String title, TabIcon iconType, JPanel panel, Runnable onClose) {
         tabs.addTab(title, panel);
         int idx = tabs.indexOfComponent(panel);
 
         JPanel tabHeader = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         tabHeader.setOpaque(false);
+        if (iconType != null) {
+            tabHeader.add(new JLabel(new SimpleTabIcon(iconType)));
+        }
         JLabel label = new JLabel(title);
         JButton closeBtn = new JButton("×");
         closeBtn.setMargin(new Insets(0, 4, 0, 4));
@@ -231,25 +320,38 @@ public class MainWindow extends JFrame {
             int currentIdx = tabs.indexOfComponent(panel);
             if (currentIdx >= 0) {
                 tabs.removeTabAt(currentIdx);
+                if (onClose != null) {
+                    onClose.run();
+                }
+                if (tabs.getTabCount() == 0) {
+                    centerCards.show(centerDeck, CARD_HOME);
+                }
             }
         });
         tabHeader.add(label);
         tabHeader.add(closeBtn);
         tabs.setTabComponentAt(idx, tabHeader);
         tabs.setSelectedComponent(panel);
+        centerCards.show(centerDeck, CARD_TABS);
     }
 
     public void openClosableFileTab(String title, Path left, Path right, boolean mediaMode) {
+        openClosableFileTab(title, left, right, mediaMode, null);
+    }
+
+    public void openClosableFileTab(String title, Path left, Path right, boolean mediaMode, Runnable onSaved) {
         if (mediaMode) {
             MediaCompareView mv = new MediaCompareView();
             mv.setStatusListener(this::setLoading);
             mv.loadFiles(left, right);
-            addClosableTab(title, mv);
+            addClosableTab(title, TabIcon.MEDIA, mv, null);
         } else {
-            DiffEditorView dv = new DiffEditorView(false, true);
+            // Revisi #1: leftReadOnly = false agar Source & Target bisa diubah dan di-paste Ctrl+V
+            DiffEditorView dv = new DiffEditorView(false, false);
             dv.setStatusListener(this::setLoading);
+            dv.setOnFileSaved(onSaved);
             dv.loadFiles(left, null, right);
-            addClosableTab(title, dv);
+            addClosableTab(title, TabIcon.TWO_WAY, dv, null);
         }
     }
 
@@ -321,8 +423,7 @@ public class MainWindow extends JFrame {
             if (mergeOutput != null && !mergeOutput.isBlank()) {
                 dv.setMergeOutputPath(Path.of(mergeOutput));
             }
-            addLockedTab("Merge CLI", TabIcon.THREE_WAY, dv);
-            tabs.setSelectedComponent(dv);
+            addClosableTab("Merge CLI", TabIcon.THREE_WAY, dv, null);
             dv.loadFiles(Path.of(mergePaths.get(0)), Path.of(mergePaths.get(1)), Path.of(mergePaths.get(2)));
         } else if (diffPaths != null && diffPaths.size() == 2) {
             if (ScmClient.isGitRemoteUrl(diffPaths.get(1))) {
@@ -333,10 +434,10 @@ public class MainWindow extends JFrame {
                 createManagedFolderTab("Git CLI").loadPaths(diffPaths.get(0), diffPaths.get(1));
                 return;
             }
-            DiffEditorView dv = new DiffEditorView(false, true);
+            // Revisi #1: leftReadOnly = false
+            DiffEditorView dv = new DiffEditorView(false, false);
             dv.setStatusListener(this::setLoading);
-            addLockedTab("Diff CLI", TabIcon.TWO_WAY, dv);
-            tabs.setSelectedComponent(dv);
+            addClosableTab("Diff CLI", TabIcon.TWO_WAY, dv, null);
             dv.loadFiles(Path.of(diffPaths.get(0)), null, Path.of(diffPaths.get(1)));
         } else if (positional != null && positional.size() == 3) {
             if (ScmClient.isGitRemoteUrl(positional.get(1))) {
@@ -356,8 +457,7 @@ public class MainWindow extends JFrame {
             if (mergeOutput != null && !mergeOutput.isBlank()) {
                 dv.setMergeOutputPath(Path.of(mergeOutput));
             }
-            addLockedTab("Merge CLI", TabIcon.THREE_WAY, dv);
-            tabs.setSelectedComponent(dv);
+            addClosableTab("Merge CLI", TabIcon.THREE_WAY, dv, null);
             dv.loadFiles(Path.of(positional.get(0)), Path.of(positional.get(1)), Path.of(positional.get(2)));
         } else if (positional != null && positional.size() == 2) {
             if (ScmClient.isGitRemoteUrl(positional.get(1))) {
@@ -375,10 +475,10 @@ public class MainWindow extends JFrame {
             if (dirOrArchive0 && dirOrArchive1) {
                 createManagedFolderTab("Folder CLI").loadPaths(positional.get(0), positional.get(1));
             } else {
-                DiffEditorView dv = new DiffEditorView(false, true);
+                // Revisi #1: leftReadOnly = false
+                DiffEditorView dv = new DiffEditorView(false, false);
                 dv.setStatusListener(this::setLoading);
-                addLockedTab("Diff CLI", TabIcon.TWO_WAY, dv);
-                tabs.setSelectedComponent(dv);
+                addClosableTab("Diff CLI", TabIcon.TWO_WAY, dv, null);
                 dv.loadFiles(p0, null, p1);
             }
         }

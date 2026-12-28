@@ -71,7 +71,7 @@ public class FolderCompareView extends JPanel {
 
     @FunctionalInterface
     public interface OpenFileDiffHandler {
-        void openFile(String title, Path left, Path right, boolean mediaMode);
+        void openFile(String title, Path left, Path right, boolean mediaMode, Runnable onSaved);
     }
 
     private final JTextField sourceField = new JTextField();
@@ -134,6 +134,9 @@ public class FolderCompareView extends JPanel {
         northCard.add(buildActionBar(), BorderLayout.SOUTH);
 
         configureTableStyle();
+
+        // Auto re-compare folder setelah file Target di-save dari previewEditor
+        previewEditor.setOnFileSaved(this::startCompare);
 
         JScrollPane tableScroll = new JScrollPane(table);
         tableScroll.setBorder(BorderFactory.createEmptyBorder());
@@ -282,7 +285,6 @@ public class FolderCompareView extends JPanel {
         table.getColumnModel().getColumn(2).setPreferredWidth(110);
         table.getColumnModel().getColumn(3).setPreferredWidth(110);
 
-        // Status Renderer dengan warna modern
         table.getColumnModel().getColumn(1).setCellRenderer(new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSel, boolean hasFocus, int row, int col) {
@@ -303,7 +305,6 @@ public class FolderCompareView extends JPanel {
             }
         });
 
-        // Size Renderer (B / KB / MB, rata kanan)
         DefaultTableCellRenderer sizeRenderer = new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSel, boolean hasFocus, int row, int col) {
@@ -554,7 +555,7 @@ public class FolderCompareView extends JPanel {
         }
     }
 
-    private void startCompare() {
+    public void startCompare() {
         String srcRaw = sourceField.getText().trim();
         String dstRaw = targetField.getText().trim();
         if (srcRaw.isEmpty() || dstRaw.isEmpty()) {
@@ -725,9 +726,16 @@ public class FolderCompareView extends JPanel {
 
     private void previewEntry(FolderSyncEngine.CompareEntry entry) {
         if (entry.status() == FolderSyncEngine.EntryStatus.FOLDER || activeSourcePath == null || activeTargetPath == null) {
+            previewEditor.setTargetPathForSave(null, null);
             previewEditor.setTexts("", "", "");
             return;
         }
+        Path leftFile = (!FolderSyncEngine.isArchive(activeSourcePath) && entry.status() != FolderSyncEngine.EntryStatus.INSERTED)
+            ? activeSourcePath.resolve(entry.relativePath()) : null;
+        Path rightFile = (!FolderSyncEngine.isArchive(activeTargetPath) && entry.status() != FolderSyncEngine.EntryStatus.REMOVED)
+            ? activeTargetPath.resolve(entry.relativePath()) : null;
+        previewEditor.setTargetPathForSave(leftFile, rightFile);
+
         setStatus(true, "Memuat pratinjau " + entry.relativePath() + "...");
         new SwingWorker<String[], Void>() {
             @Override
@@ -784,7 +792,7 @@ public class FolderCompareView extends JPanel {
         Path left = entry.status() == FolderSyncEngine.EntryStatus.INSERTED ? null : activeSourcePath.resolve(entry.relativePath());
         Path right = entry.status() == FolderSyncEngine.EntryStatus.REMOVED ? null : activeTargetPath.resolve(entry.relativePath());
         String name = Path.of(entry.relativePath()).getFileName().toString();
-        onOpenFileDiff.openFile(name, left, right, isMediaOrBinaryName(entry.relativePath()));
+        onOpenFileDiff.openFile(name, left, right, isMediaOrBinaryName(entry.relativePath()), this::startCompare);
     }
 
     private List<FolderSyncEngine.CompareEntry> compareWithArchives(

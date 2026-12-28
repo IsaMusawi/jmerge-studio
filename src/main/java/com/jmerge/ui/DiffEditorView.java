@@ -39,7 +39,9 @@ import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
@@ -81,6 +83,7 @@ public class DiffEditorView extends JPanel {
     private final JButton saveLeftBtn = new JButton("Save");
     private final JButton saveCenterBtn = new JButton("Save");
     private final JButton saveRightBtn = new JButton("Save");
+    private final JButton copyRightBtn = new JButton("Copy");
     private final JButton autoMergeBtn = new JButton("Auto-Merge ke Center");
     private final JButton saveOutputBtn = new JButton("Save Output...");
     private final JButton prevDiffBtn = new JButton("◀ Prev");
@@ -114,7 +117,7 @@ public class DiffEditorView extends JPanel {
     private final List<Object> rightInlineTags = new ArrayList<>();
 
     private List<DiffEngine.DiffBlock> primaryBlocks = List.of();
-    private List<DiffEngine.DiffBlock> secondaryBlocks = List.of(); // 3-way: center <-> right
+    private List<DiffEngine.DiffBlock> secondaryBlocks = List.of();
     private List<DiffEngine.DiffBlock> conflictBlocks = List.of();
     private List<Boolean> leftFillerMask = List.of();
     private List<Boolean> rightFillerMask = List.of();
@@ -133,6 +136,7 @@ public class DiffEditorView extends JPanel {
     private Path mergeOutputPath;
     private File lastDirectory;
     private BiConsumer<Boolean, String> statusListener;
+    private Runnable onFileSaved;
 
     public DiffEditorView(boolean threeWay, boolean leftReadOnly) {
         super(new BorderLayout());
@@ -204,9 +208,9 @@ public class DiffEditorView extends JPanel {
         } catch (IOException ignored) {
         }
 
-        Color editorBg = dark ? new Color(13, 17, 23) : Color.WHITE;               // #0D1117 (GitHub Dark)
-        Color editorFg = dark ? new Color(230, 237, 243) : new Color(31, 35, 40);  // #E6EDF3
-        Color gutterBg = dark ? new Color(22, 27, 34) : new Color(246, 248, 250);  // #161B22
+        Color editorBg = dark ? new Color(13, 17, 23) : Color.WHITE;
+        Color editorFg = dark ? new Color(230, 237, 243) : new Color(31, 35, 40);
+        Color gutterBg = dark ? new Color(22, 27, 34) : new Color(246, 248, 250);
         Color gutterFg = dark ? new Color(139, 148, 158) : new Color(110, 119, 129);
         Color borderLine = dark ? new Color(48, 54, 61) : new Color(208, 215, 222);
 
@@ -345,7 +349,9 @@ public class DiffEditorView extends JPanel {
 
         c.gridx = 0;
         c.weightx = threeWay ? 0.333 : 0.5;
-        headers.add(buildPaneHeader(leftReadOnly ? "Left (RO):" : "Left:", leftPathField, 0, saveLeftBtn, !leftReadOnly), c);
+        // Revisi #2: Pada mode Two-Way, tombol Save & Copy hanya ada di Target (Right)
+        boolean showLeftSave = threeWay && !leftReadOnly;
+        headers.add(buildPaneHeader(leftReadOnly ? "Left (RO):" : "Left:", leftPathField, 0, saveLeftBtn, showLeftSave, null), c);
 
         if (threeWay) {
             c.gridx = 1;
@@ -354,7 +360,7 @@ public class DiffEditorView extends JPanel {
 
             c.gridx = 2;
             c.weightx = 0.333;
-            headers.add(buildPaneHeader("Base:", centerPathField, 1, saveCenterBtn, true), c);
+            headers.add(buildPaneHeader("Base:", centerPathField, 1, saveCenterBtn, true, null), c);
 
             c.gridx = 3;
             c.weightx = 0;
@@ -362,7 +368,7 @@ public class DiffEditorView extends JPanel {
 
             c.gridx = 4;
             c.weightx = 0.334;
-            headers.add(buildPaneHeader("Right:", rightPathField, 2, saveRightBtn, true), c);
+            headers.add(buildPaneHeader("Right:", rightPathField, 2, saveRightBtn, true, null), c);
         } else {
             c.gridx = 1;
             c.weightx = 0;
@@ -370,7 +376,7 @@ public class DiffEditorView extends JPanel {
 
             c.gridx = 2;
             c.weightx = 0.5;
-            headers.add(buildPaneHeader("Right:", rightPathField, 2, saveRightBtn, true), c);
+            headers.add(buildPaneHeader("Right:", rightPathField, 2, saveRightBtn, true, copyRightBtn), c);
         }
 
         JPanel topBars = new JPanel(new BorderLayout(0, 1));
@@ -410,7 +416,7 @@ public class DiffEditorView extends JPanel {
         return spacer;
     }
 
-    private JPanel buildPaneHeader(String labelText, JTextField field, int slot, JButton saveBtn, boolean showSave) {
+    private JPanel buildPaneHeader(String labelText, JTextField field, int slot, JButton saveBtn, boolean showSave, JButton copyBtn) {
         JPanel p = new JPanel(new GridBagLayout());
         GridBagConstraints c = new GridBagConstraints();
         c.gridy = 0;
@@ -432,13 +438,29 @@ public class DiffEditorView extends JPanel {
         browseBtn.addActionListener(e -> promptOpenSlot(slot));
         p.add(browseBtn, c);
 
-        if (showSave) {
-            c.gridx = 3;
+        int col = 3;
+        if (copyBtn != null) {
+            c.gridx = col++;
             c.weightx = 0;
+            copyBtn.setToolTipText("Salin seluruh isi target ke clipboard");
+            copyBtn.addActionListener(e -> copyTargetToClipboard());
+            p.add(copyBtn, c);
+        }
+
+        if (showSave) {
+            c.gridx = col;
+            c.weightx = 0;
+            saveBtn.setToolTipText("Simpan file (Ctrl+S)");
             saveBtn.addActionListener(e -> saveSlot(slot));
             p.add(saveBtn, c);
         }
         return p;
+    }
+
+    private void copyTargetToClipboard() {
+        String clean = DiffEngine.getCleanText(rightArea.getText(), rightFillerMask);
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(clean), null);
+        setStatus(false, "Isi Target berhasil disalin ke clipboard.");
     }
 
     private JPanel buildEditorsGrid() {
@@ -629,10 +651,50 @@ public class DiffEditorView extends JPanel {
         am.put("jmerge-prev-diff", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent e) { navigateDiff(-1); }
         });
+
+        int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, shortcutMask), "jmerge-save-target");
+        am.put("jmerge-save-target", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent e) {
+                saveActiveTargetWithShortcut();
+            }
+        });
+    }
+
+    private void saveActiveTargetWithShortcut() {
+        if (threeWay) {
+            if (centerArea.isFocusOwner()) {
+                saveSlot(1);
+            } else if (!leftReadOnly && leftArea.isFocusOwner()) {
+                saveSlot(0);
+            } else {
+                saveSlot(2);
+            }
+        } else {
+            // Revisi #2: Pada mode Two-Way, Save hanya untuk Target (Right)
+            saveSlot(2);
+        }
     }
 
     public void setStatusListener(BiConsumer<Boolean, String> listener) {
         this.statusListener = listener;
+    }
+
+    public void setOnFileSaved(Runnable onFileSaved) {
+        this.onFileSaved = onFileSaved;
+    }
+
+    public void setTargetPathForSave(Path left, Path right) {
+        this.leftPath = left;
+        this.rightPath = right;
+        this.leftPathField.setText(left == null ? "" : left.toString());
+        this.rightPathField.setText(right == null ? "" : right.toString());
+        if (left != null) {
+            applySyntaxStyle(leftArea, left);
+        }
+        if (right != null) {
+            applySyntaxStyle(rightArea, right);
+        }
     }
 
     public void setMergeOutputPath(Path mergeOutputPath) {
@@ -808,7 +870,7 @@ public class DiffEditorView extends JPanel {
     }
 
     private void saveSlot(int slot) {
-        if (slot == 0 && leftReadOnly) {
+        if (slot == 0 && (leftReadOnly || !threeWay)) {
             return;
         }
         RSyntaxTextArea area = switch (slot) {
@@ -827,7 +889,7 @@ public class DiffEditorView extends JPanel {
             JFileChooser chooser = new JFileChooser();
             chooser.setDialogTitle(target != null && isOfficeOrPdf(target)
                 ? "Simpan Hasil Ekstraksi Teks Sebagai..."
-                : "Simpan File");
+                : "Simpan File Target");
             if (target != null && target.getParent() != null) {
                 chooser.setCurrentDirectory(target.getParent().toFile());
             } else if (lastDirectory != null) {
@@ -838,6 +900,17 @@ public class DiffEditorView extends JPanel {
             }
             target = chooser.getSelectedFile().toPath();
             lastDirectory = target.getParent() != null ? target.getParent().toFile() : lastDirectory;
+        }
+
+        int confirm = JOptionPane.showConfirmDialog(
+            this,
+            "Simpan perubahan ke file:\n" + target.toAbsolutePath() + " ?",
+            "Konfirmasi Simpan File",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.QUESTION_MESSAGE
+        );
+        if (confirm != JOptionPane.YES_OPTION) {
+            return;
         }
 
         writeCleanText(target, area.getText(), slot);
@@ -856,6 +929,16 @@ public class DiffEditorView extends JPanel {
             }
             target = chooser.getSelectedFile().toPath();
             mergeOutputPath = target;
+        }
+        int confirm = JOptionPane.showConfirmDialog(
+            this,
+            "Simpan output merge ke:\n" + target.toAbsolutePath() + " ?",
+            "Konfirmasi Simpan Output",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.QUESTION_MESSAGE
+        );
+        if (confirm != JOptionPane.YES_OPTION) {
+            return;
         }
         writeCleanText(target, centerArea.getText(), -1);
     }
@@ -878,7 +961,11 @@ public class DiffEditorView extends JPanel {
                 rightPath = target;
                 rightPathField.setText(target.toString());
             }
-            setStatus(false, "Tersimpan: " + target.getFileName());
+            setStatus(false, "Tersimpan: " + target.getFileName() + " — membandingkan ulang...");
+            recompute();
+            if (onFileSaved != null) {
+                onFileSaved.run();
+            }
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(
                 this,
@@ -897,6 +984,7 @@ public class DiffEditorView extends JPanel {
         DiffEngine.MergeResult res = diffEngine.mergeThreeWay(l, b, r);
         String mergedText = String.join("\n", res.mergedLines());
 
+        ScrollState saved = captureScrollState();
         suppressDocEvents = true;
         try {
             centerArea.beginAtomicEdit();
@@ -905,13 +993,12 @@ public class DiffEditorView extends JPanel {
             } finally {
                 centerArea.endAtomicEdit();
             }
-            centerArea.setCaretPosition(0);
         } finally {
             suppressDocEvents = false;
         }
 
         activeConflictIndex = -1;
-        recompute();
+        recompute(saved);
 
         String msg = res.conflictCount() > 0
             ? "Auto-merge selesai dengan " + res.conflictCount() + " konflik (ditandai marker <<<<<<< LEFT ... >>>>>>> RIGHT)."
@@ -988,6 +1075,8 @@ public class DiffEditorView extends JPanel {
         if (!dstArea.isEditable()) {
             return;
         }
+        ScrollState saved = captureScrollState();
+
         List<Boolean> srcMask = (srcArea == leftArea) ? leftFillerMask : (srcArea == rightArea ? rightFillerMask : List.of());
         List<String> srcLines = splitLines(srcArea.getText());
         int sFrom = Math.max(0, Math.min(srcStart, srcLines.size()));
@@ -1041,8 +1130,9 @@ public class DiffEditorView extends JPanel {
                 dstArea.endAtomicEdit();
                 suppressDocEvents = false;
             }
+            restoreScrollState(saved);
             debounceTimer.stop();
-            recompute();
+            recompute(saved);
             setStatus(false, "Blok berhasil disalin (Ctrl+Z untuk membatalkan).");
         } catch (BadLocationException ex) {
             suppressDocEvents = false;
@@ -1051,6 +1141,10 @@ public class DiffEditorView extends JPanel {
     }
 
     private void recompute() {
+        recompute(null);
+    }
+
+    private void recompute(ScrollState preserveScroll) {
         long gen = computeGen.incrementAndGet();
         boolean useAligned = !threeWay && alignModeCheck.isSelected();
         List<String> lLines = splitLines(DiffEngine.getCleanText(leftArea.getText(), leftFillerMask));
@@ -1113,7 +1207,7 @@ public class DiffEditorView extends JPanel {
                         DiffEngine.AlignedTwoWay a = res.alignedTwoWay();
                         leftFillerMask = a.leftIsFiller();
                         rightFillerMask = a.rightIsFiller();
-                        applyAlignedTextsIfChanged(a.leftAlignedLines(), a.rightAlignedLines());
+                        applyAlignedTextsIfChanged(a.leftAlignedLines(), a.rightAlignedLines(), preserveScroll);
                     } else {
                         leftFillerMask = List.of();
                         rightFillerMask = List.of();
@@ -1145,6 +1239,9 @@ public class DiffEditorView extends JPanel {
 
                     applyAllVisuals();
                     updateStatsLabel();
+                    if (preserveScroll != null) {
+                        SwingUtilities.invokeLater(() -> restoreScrollState(preserveScroll));
+                    }
                     updateOverviewViewport(threeWay && centerScroll != null ? centerScroll : leftScroll);
                 } catch (Exception ignored) {
                 }
@@ -1152,13 +1249,13 @@ public class DiffEditorView extends JPanel {
         }.execute();
     }
 
-    private void applyAlignedTextsIfChanged(List<String> leftAligned, List<String> rightAligned) {
+    private void applyAlignedTextsIfChanged(List<String> leftAligned, List<String> rightAligned, ScrollState preserveScroll) {
         String newLeft = String.join("\n", leftAligned);
         String newRight = String.join("\n", rightAligned);
         if (newLeft.equals(leftArea.getText()) && newRight.equals(rightArea.getText())) {
             return;
         }
-        int scrollY = leftScroll.getVerticalScrollBar().getValue();
+        ScrollState saved = preserveScroll != null ? preserveScroll : captureScrollState();
         suppressDocEvents = true;
         try {
             if (!newLeft.equals(leftArea.getText())) {
@@ -1170,15 +1267,40 @@ public class DiffEditorView extends JPanel {
         } finally {
             suppressDocEvents = false;
         }
-        SwingUtilities.invokeLater(() -> {
-            isSyncingScroll = true;
-            try {
-                leftScroll.getVerticalScrollBar().setValue(scrollY);
-                rightScroll.getVerticalScrollBar().setValue(scrollY);
-            } finally {
-                isSyncingScroll = false;
+        SwingUtilities.invokeLater(() -> restoreScrollState(saved));
+    }
+
+    private ScrollState captureScrollState() {
+        int lY = leftScroll.getVerticalScrollBar().getValue();
+        int lX = leftScroll.getHorizontalScrollBar().getValue();
+        int cY = centerScroll != null ? centerScroll.getVerticalScrollBar().getValue() : 0;
+        int cX = centerScroll != null ? centerScroll.getHorizontalScrollBar().getValue() : 0;
+        int rY = rightScroll.getVerticalScrollBar().getValue();
+        int rX = rightScroll.getHorizontalScrollBar().getValue();
+        return new ScrollState(lY, lX, cY, cX, rY, rX);
+    }
+
+    private void restoreScrollState(ScrollState s) {
+        if (s == null) return;
+        isSyncingScroll = true;
+        try {
+            setBarClamped(leftScroll.getVerticalScrollBar(), s.leftY());
+            setBarClamped(leftScroll.getHorizontalScrollBar(), s.leftX());
+            if (centerScroll != null) {
+                setBarClamped(centerScroll.getVerticalScrollBar(), s.centerY());
+                setBarClamped(centerScroll.getHorizontalScrollBar(), s.centerX());
             }
-        });
+            setBarClamped(rightScroll.getVerticalScrollBar(), s.rightY());
+            setBarClamped(rightScroll.getHorizontalScrollBar(), s.rightX());
+        } finally {
+            isSyncingScroll = false;
+        }
+        updateOverviewViewport(threeWay && centerScroll != null ? centerScroll : leftScroll);
+    }
+
+    private static void setBarClamped(JScrollBar bar, int value) {
+        int maxVal = Math.max(0, bar.getMaximum() - bar.getMinimum() - bar.getVisibleAmount());
+        bar.setValue(Math.max(0, Math.min(maxVal, value)));
     }
 
     private Map<Integer, DiffEngine.InlineDiffResult> computeInlineMap(
@@ -1261,11 +1383,11 @@ public class DiffEditorView extends JPanel {
         boolean dark,
         boolean markActive
     ) {
-        Color gitRemovedLine = dark ? new Color(73, 28, 34) : new Color(255, 235, 233);     // #FFEBE9
-        Color gitInsertedLine = dark ? new Color(23, 61, 39) : new Color(230, 255, 236);    // #E6FFEC
-        Color gitRemovedInline = dark ? new Color(138, 42, 48) : new Color(255, 206, 203);  // #FFCECB
-        Color gitInsertedInline = dark ? new Color(36, 102, 57) : new Color(171, 242, 188); // #ABF2BC
-        Color gitConflictLine = dark ? new Color(62, 50, 20) : new Color(255, 248, 197);    // #FFF8C5
+        Color gitRemovedLine = dark ? new Color(73, 28, 34) : new Color(255, 235, 233);
+        Color gitInsertedLine = dark ? new Color(23, 61, 39) : new Color(230, 255, 236);
+        Color gitRemovedInline = dark ? new Color(138, 42, 48) : new Color(255, 206, 203);
+        Color gitInsertedInline = dark ? new Color(36, 102, 57) : new Color(171, 242, 188);
+        Color gitConflictLine = dark ? new Color(62, 50, 20) : new Color(255, 248, 197);
 
         List<Boolean> srcMask = (srcArea == leftArea) ? leftFillerMask : List.of();
         List<Boolean> dstMask = (dstArea == rightArea) ? rightFillerMask : List.of();
@@ -1536,6 +1658,8 @@ public class DiffEditorView extends JPanel {
             statusListener.accept(loading, msg);
         }
     }
+
+    private record ScrollState(int leftY, int leftX, int centerY, int centerX, int rightY, int rightX) {}
 
     private record DiffComputeResult(
         List<DiffEngine.DiffBlock> primaryBlocks,
