@@ -1,10 +1,14 @@
 package com.jmerge.ui;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import com.jmerge.core.FolderSyncEngine;
 import com.jmerge.integrations.ScmClient;
 import com.jmerge.parsers.DocumentParser;
 import com.jmerge.ui.dialogs.ScmDialog;
 
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -18,13 +22,20 @@ import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
@@ -88,6 +99,9 @@ public class FolderCompareView extends JPanel {
         "Semua", "Hanya Perbedaan", "Changed", "Inserted", "Removed", "Unchanged"
     });
 
+    private final JPanel northCard = new JPanel(new BorderLayout(0, 6));
+    private final JPanel actionBar = new JPanel();
+
     private final FolderSyncEngine engine = new FolderSyncEngine();
     private final ScmClient scmClient = new ScmClient();
     private final DocumentParser documentParser = new DocumentParser();
@@ -116,22 +130,52 @@ public class FolderCompareView extends JPanel {
     public FolderCompareView() {
         super(new BorderLayout());
 
-        JPanel northPanel = new JPanel(new BorderLayout(0, 4));
-        northPanel.add(buildPathPanel(), BorderLayout.NORTH);
-        northPanel.add(buildActionBar(), BorderLayout.SOUTH);
+        northCard.add(buildPathPanel(), BorderLayout.NORTH);
+        northCard.add(buildActionBar(), BorderLayout.SOUTH);
 
-        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        configureTableStyle();
+
+        JScrollPane tableScroll = new JScrollPane(table);
+        tableScroll.setBorder(BorderFactory.createEmptyBorder());
+
         JSplitPane split = new JSplitPane(
             JSplitPane.VERTICAL_SPLIT,
-            new JScrollPane(table),
+            tableScroll,
             previewEditor
         );
         split.setResizeWeight(0.55);
+        split.setBorder(BorderFactory.createEmptyBorder());
 
-        add(northPanel, BorderLayout.NORTH);
+        add(northCard, BorderLayout.NORTH);
         add(split, BorderLayout.CENTER);
 
+        applyPanelTheme();
         wireEvents();
+    }
+
+    @Override
+    public void updateUI() {
+        super.updateUI();
+        SwingUtilities.invokeLater(this::applyPanelTheme);
+    }
+
+    private void applyPanelTheme() {
+        boolean dark = LinkingCanvas.isDarkTheme();
+        Color cardBg = dark ? new Color(28, 33, 40) : new Color(248, 250, 252);
+        Color border = dark ? new Color(46, 52, 62) : new Color(226, 232, 240);
+
+        northCard.setBackground(cardBg);
+        northCard.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0, border),
+            BorderFactory.createEmptyBorder(10, 12, 8, 12)
+        ));
+        actionBar.setOpaque(false);
+        actionBar.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(1, 0, 0, 0, border),
+            BorderFactory.createEmptyBorder(8, 0, 0, 0)
+        ));
+        table.setGridColor(dark ? new Color(40, 45, 54) : new Color(226, 232, 240));
+        repaint();
     }
 
     public void setAppRoot(Path appRoot) {
@@ -142,45 +186,147 @@ public class FolderCompareView extends JPanel {
 
     private JPanel buildPathPanel() {
         JPanel p = new JPanel(new GridBagLayout());
+        p.setOpaque(false);
         GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(4, 6, 2, 6);
+        c.insets = new Insets(3, 4, 3, 6);
         c.fill = GridBagConstraints.HORIZONTAL;
 
+        JLabel srcLabel = new JLabel("Source (Read-Only)");
+        srcLabel.setFont(srcLabel.getFont().deriveFont(Font.BOLD, 12f));
         c.gridx = 0; c.gridy = 0; c.weightx = 0;
-        p.add(new JLabel("Source (Read-Only):"), c);
+        p.add(srcLabel, c);
 
         c.gridx = 1; c.weightx = 1.0;
+        sourceField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Path folder lokal, arsip (.zip/.tar*), atau URL Git remote...");
+        sourceField.putClientProperty(FlatClientProperties.STYLE, "arc: 8; margin: 4,8,4,8;");
         sourceField.setToolTipText("Path folder lokal, arsip (.zip/.tar*), atau URL Git remote");
         p.add(sourceField, c);
 
-        JPanel srcBtns = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        JPanel srcBtns = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        srcBtns.setOpaque(false);
+        styleSecondaryButton(browseSourceBtn);
+        browseSourceBtn.putClientProperty(FlatClientProperties.STYLE, "arc: 8; margin: 4,12,4,12;");
+        scmSourceBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        scmSourceBtn.putClientProperty(FlatClientProperties.STYLE,
+            "arc: 8; margin: 4,12,4,12; background: #2563EB24; hoverBackground: #2563EB40; borderColor: #3B82F680;");
         srcBtns.add(browseSourceBtn);
         srcBtns.add(scmSourceBtn);
-        c.gridx = 2; c.weightx = 0;
+        c.gridx = 2; c.weightx = 0; c.insets = new Insets(3, 0, 3, 0);
         p.add(srcBtns, c);
 
-        c.gridx = 0; c.gridy = 1; c.weightx = 0;
-        p.add(new JLabel("Target:"), c);
+        JLabel dstLabel = new JLabel("Target");
+        dstLabel.setFont(dstLabel.getFont().deriveFont(Font.BOLD, 12f));
+        c.gridx = 0; c.gridy = 1; c.weightx = 0; c.insets = new Insets(3, 4, 3, 6);
+        p.add(dstLabel, c);
 
         c.gridx = 1; c.weightx = 1.0;
+        targetField.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Path folder lokal atau arsip (.zip/.tar*, read-only)...");
+        targetField.putClientProperty(FlatClientProperties.STYLE, "arc: 8; margin: 4,8,4,8;");
         targetField.setToolTipText("Path folder lokal atau arsip (.zip/.tar*, read-only)");
         p.add(targetField, c);
 
-        c.gridx = 2; c.weightx = 0;
+        styleSecondaryButton(browseTargetBtn);
+        c.gridx = 2; c.weightx = 0; c.insets = new Insets(3, 0, 3, 0);
         p.add(browseTargetBtn, c);
 
         return p;
     }
 
     private JPanel buildActionBar() {
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        bar.add(compareBtn);
-        bar.add(new JLabel("Filter:"));
-        bar.add(filterCombo);
-        bar.add(gitIgnoreCheckbox);
-        bar.add(deleteExtraCheckbox);
-        bar.add(syncButton);
-        return bar;
+        actionBar.setLayout(new BoxLayout(actionBar, BoxLayout.X_AXIS));
+
+        compareBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        compareBtn.setFont(compareBtn.getFont().deriveFont(Font.BOLD, 12.5f));
+        compareBtn.putClientProperty(FlatClientProperties.STYLE,
+            "arc: 8; margin: 5,16,5,16; background: #2563EB; foreground: #FFFFFF; hoverBackground: #1D4ED8; borderWidth: 0;");
+
+        filterCombo.putClientProperty(FlatClientProperties.STYLE, "arc: 8;");
+        filterCombo.setMaximumSize(new Dimension(160, 30));
+
+        styleSecondaryButton(syncButton);
+        syncButton.putClientProperty(FlatClientProperties.STYLE, "arc: 8; margin: 5,14,5,14;");
+
+        JLabel filterLbl = new JLabel("Filter:");
+        filterLbl.setFont(filterLbl.getFont().deriveFont(Font.PLAIN, 12f));
+
+        actionBar.add(compareBtn);
+        actionBar.add(Box.createHorizontalStrut(12));
+        actionBar.add(filterLbl);
+        actionBar.add(Box.createHorizontalStrut(6));
+        actionBar.add(filterCombo);
+        actionBar.add(Box.createHorizontalStrut(12));
+        actionBar.add(gitIgnoreCheckbox);
+        actionBar.add(Box.createHorizontalStrut(8));
+        actionBar.add(deleteExtraCheckbox);
+        actionBar.add(Box.createHorizontalGlue());
+        actionBar.add(syncButton);
+
+        return actionBar;
+    }
+
+    private void styleSecondaryButton(JButton btn) {
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.setFocusable(false);
+        btn.putClientProperty(FlatClientProperties.STYLE, "arc: 8; margin: 4,12,4,12;");
+    }
+
+    private void configureTableStyle() {
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.setRowHeight(26);
+        table.setShowVerticalLines(false);
+        table.setIntercellSpacing(new Dimension(8, 1));
+        table.getTableHeader().setReorderingAllowed(false);
+
+        table.getColumnModel().getColumn(0).setPreferredWidth(520);
+        table.getColumnModel().getColumn(1).setPreferredWidth(110);
+        table.getColumnModel().getColumn(2).setPreferredWidth(110);
+        table.getColumnModel().getColumn(3).setPreferredWidth(110);
+
+        // Status Renderer dengan warna modern
+        table.getColumnModel().getColumn(1).setCellRenderer(new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSel, boolean hasFocus, int row, int col) {
+                JLabel lbl = (JLabel) super.getTableCellRendererComponent(tbl, val, isSel, hasFocus, row, col);
+                lbl.setHorizontalAlignment(SwingConstants.CENTER);
+                lbl.setFont(lbl.getFont().deriveFont(Font.BOLD, 11.5f));
+                if (!isSel && val instanceof FolderSyncEngine.EntryStatus st) {
+                    boolean dark = LinkingCanvas.isDarkTheme();
+                    lbl.setForeground(switch (st) {
+                        case CHANGED -> dark ? new Color(96, 165, 250) : new Color(37, 99, 235);
+                        case INSERTED -> dark ? new Color(74, 222, 128) : new Color(22, 163, 74);
+                        case REMOVED -> dark ? new Color(248, 113, 113) : new Color(220, 38, 38);
+                        case FOLDER -> dark ? new Color(251, 191, 36) : new Color(217, 119, 6);
+                        default -> dark ? new Color(148, 163, 184) : new Color(100, 116, 139);
+                    });
+                }
+                return lbl;
+            }
+        });
+
+        // Size Renderer (B / KB / MB, rata kanan)
+        DefaultTableCellRenderer sizeRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable tbl, Object val, boolean isSel, boolean hasFocus, int row, int col) {
+                String text = "-";
+                if (val instanceof Number num) {
+                    long bytes = num.longValue();
+                    if (bytes > 0) {
+                        text = formatBytes(bytes);
+                    }
+                }
+                JLabel lbl = (JLabel) super.getTableCellRendererComponent(tbl, text, isSel, hasFocus, row, col);
+                lbl.setHorizontalAlignment(SwingConstants.RIGHT);
+                return lbl;
+            }
+        };
+        table.getColumnModel().getColumn(2).setCellRenderer(sizeRenderer);
+        table.getColumnModel().getColumn(3).setCellRenderer(sizeRenderer);
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0));
     }
 
     private void wireEvents() {

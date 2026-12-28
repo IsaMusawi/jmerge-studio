@@ -11,8 +11,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 public class DatabaseManager {
 
@@ -30,6 +35,18 @@ public class DatabaseManager {
             return new LinePreProcessor.RegexRule(name, pattern, replacement == null ? "" : replacement, enabled);
         }
     }
+
+    public record QueueItem(
+        long id,
+        String filePath,
+        String itemType,
+        String status,
+        String addedAt
+    ) {}
+
+    private static final String SETTING_IGNORE_PATTERNS = "ignore_patterns";
+    private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        .withZone(ZoneId.systemDefault());
 
     private static final DatabaseManager INSTANCE = new DatabaseManager();
     private volatile String jdbcUrl = "jdbc:sqlite:jmerge_studio.db";
@@ -173,6 +190,8 @@ public class DatabaseManager {
         return jdbcUrl;
     }
 
+    // ==================== app_settings ====================
+
     public String getSetting(String key, String defaultValue) {
         try (Connection conn = connect();
              PreparedStatement ps = conn.prepareStatement("SELECT value FROM app_settings WHERE key = ?")) {
@@ -200,6 +219,42 @@ public class DatabaseManager {
             System.err.println("[DB] Gagal menyimpan setting " + key + ": " + ex.getMessage());
         }
     }
+
+    public List<String> getIgnorePatterns(List<String> defaults) {
+        String raw = getSetting(SETTING_IGNORE_PATTERNS, null);
+        if (raw == null || raw.isBlank()) {
+            return defaults != null ? new ArrayList<>(defaults) : new ArrayList<>();
+        }
+        Set<String> result = new LinkedHashSet<>();
+        for (String line : raw.split("\\r?\\n")) {
+            String clean = line.trim();
+            if (!clean.isEmpty()) {
+                result.add(clean);
+            }
+        }
+        return result.isEmpty() && defaults != null
+            ? new ArrayList<>(defaults)
+            : new ArrayList<>(result);
+    }
+
+    public void setIgnorePatterns(List<String> patterns) {
+        if (patterns == null || patterns.isEmpty()) {
+            setSetting(SETTING_IGNORE_PATTERNS, "");
+            return;
+        }
+        Set<String> unique = new LinkedHashSet<>();
+        for (String p : patterns) {
+            if (p != null) {
+                String clean = p.trim();
+                if (!clean.isEmpty()) {
+                    unique.add(clean);
+                }
+            }
+        }
+        setSetting(SETTING_IGNORE_PATTERNS, String.join("\n", unique));
+    }
+
+    // ==================== regex_presets ====================
 
     public List<RegexPresetRecord> listRegexPresets() {
         List<RegexPresetRecord> list = new ArrayList<>();
@@ -300,6 +355,120 @@ public class DatabaseManager {
         } catch (SQLException ex) {
             System.err.println("[DB] Gagal menghapus regex preset: " + ex.getMessage());
             return false;
+        }
+    }
+
+    // ==================== comparison_queue ====================
+
+    public List<QueueItem> listQueueItems() {
+        List<QueueItem> list = new ArrayList<>();
+        String sql = "SELECT id, file_path, item_type, status, added_at FROM comparison_queue ORDER BY id ASC";
+        try (Connection conn = connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                long addedMs = rs.getLong("added_at");
+                list.add(new QueueItem(
+                    rs.getLong("id"),
+                    rs.getString("file_path"),
+                    rs.getString("item_type"),
+                    rs.getString("status"),
+                    TS_FMT.format(Instant.ofEpochMilli(addedMs))
+                ));
+            }
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal memuat comparison_queue: " + ex.getMessage());
+        }
+        return list;
+    }
+
+    public List<QueueItem> listPendingQueueItems() {
+        List<QueueItem> list = new ArrayList<>();
+        String sql = "SELECT id, file_path, item_type, status, added_at FROM comparison_queue " +
+            "WHERE UPPER(status) = 'PENDING' ORDER BY id ASC";
+        try (Connection conn = connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                long addedMs = rs.getLong("added_at");
+                list.add(new QueueItem(
+                    rs.getLong("id"),
+                    rs.getString("file_path"),
+                    rs.getString("item_type"),
+                    rs.getString("status"),
+                    TS_FMT.format(Instant.ofEpochMilli(addedMs))
+                ));
+            }
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal memuat pending comparison_queue: " + ex.getMessage());
+        }
+        return list;
+    }
+
+    public long enqueueItem(String filePath, String itemType) {
+        long now = System.currentTimeMillis();
+        String sql = "INSERT INTO comparison_queue(file_path, item_type, status, added_at) VALUES(?, ?, 'PENDING', ?)";
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, filePath);
+            ps.setString(2, itemType == null || itemType.isBlank() ? "FILE" : itemType);
+            ps.setLong(3, now);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) {
+                    return keys.getLong(1);
+                }
+            }
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal menambah item ke comparison_queue: " + ex.getMessage());
+        }
+        return -1L;
+    }
+
+    public boolean updateQueueStatus(long id, String status) {
+        String sql = "UPDATE comparison_queue SET status=? WHERE id=?";
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, status);
+            ps.setLong(2, id);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal memperbarui status queue item " + id + ": " + ex.getMessage());
+            return false;
+        }
+    }
+
+    public boolean deleteQueueItem(long id) {
+        String sql = "DELETE FROM comparison_queue WHERE id=?";
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, id);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal menghapus queue item " + id + ": " + ex.getMessage());
+            return false;
+        }
+    }
+
+    public int clearCompletedQueue() {
+        String sql = "DELETE FROM comparison_queue WHERE UPPER(status) IN ('DONE', 'PAIRED')";
+        try (Connection conn = connect();
+             Statement st = conn.createStatement()) {
+            return st.executeUpdate(sql);
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal membersihkan completed queue: " + ex.getMessage());
+            return 0;
+        }
+    }
+
+    public int clearAllQueue() {
+        String sql = "DELETE FROM comparison_queue";
+        try (Connection conn = connect();
+             Statement st = conn.createStatement()) {
+            return st.executeUpdate(sql);
+        } catch (SQLException ex) {
+            System.err.println("[DB] Gagal mengosongkan comparison_queue: " + ex.getMessage());
+            return 0;
         }
     }
 }

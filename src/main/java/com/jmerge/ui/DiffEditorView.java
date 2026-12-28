@@ -8,6 +8,8 @@ import com.jmerge.parsers.DocumentParser;
 import com.jmerge.ui.dialogs.RegexPresetDialog;
 import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
 import org.fife.ui.rsyntaxtextarea.SyntaxConstants;
+import org.fife.ui.rsyntaxtextarea.Theme;
+import org.fife.ui.rtextarea.Gutter;
 import org.fife.ui.rtextarea.RTextScrollPane;
 
 import javax.swing.AbstractAction;
@@ -43,6 +45,8 @@ import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.geom.Rectangle2D;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -85,6 +89,7 @@ public class DiffEditorView extends JPanel {
     private final JLabel diffStatsLabel = new JLabel("Identik");
 
     private final JCheckBox syncScrollCheck = new JCheckBox("Sync Scroll", true);
+    private final JCheckBox alignModeCheck = new JCheckBox("Align Sejajar (Git)", true);
     private final JCheckBox ignoreWsCheck = new JCheckBox("Ignore WS", false);
     private final JCheckBox ignoreBlankCheck = new JCheckBox("Ignore Blank", false);
     private final JCheckBox caseInsensitiveCheck = new JCheckBox("Case-Insensitive", false);
@@ -111,6 +116,8 @@ public class DiffEditorView extends JPanel {
     private List<DiffEngine.DiffBlock> primaryBlocks = List.of();
     private List<DiffEngine.DiffBlock> secondaryBlocks = List.of(); // 3-way: center <-> right
     private List<DiffEngine.DiffBlock> conflictBlocks = List.of();
+    private List<Boolean> leftFillerMask = List.of();
+    private List<Boolean> rightFillerMask = List.of();
     private Map<Integer, DiffEngine.InlineDiffResult> primaryInlineDiffs = Map.of();
     private Map<Integer, DiffEngine.InlineDiffResult> secondaryInlineDiffs = Map.of();
     private List<LinePreProcessor.RegexRule> activeRegexRules = List.of();
@@ -146,6 +153,8 @@ public class DiffEditorView extends JPanel {
         }
         rightScroll.setLineNumbersEnabled(true);
 
+        applyEditorTheme();
+
         overviewStrip = new OverviewStrip(this::scrollToRatio);
         overviewStrip.setUseRightCoordinates(threeWay);
 
@@ -174,7 +183,61 @@ public class DiffEditorView extends JPanel {
     public void updateUI() {
         super.updateUI();
         if (leftArea != null && rightArea != null) {
-            SwingUtilities.invokeLater(this::applyAllVisuals);
+            SwingUtilities.invokeLater(() -> {
+                applyEditorTheme();
+                applyAllVisuals();
+            });
+        }
+    }
+
+    private void applyEditorTheme() {
+        boolean dark = LinkingCanvas.isDarkTheme();
+        String themePath = dark
+            ? "/org/fife/ui/rsyntaxtextarea/themes/dark.xml"
+            : "/org/fife/ui/rsyntaxtextarea/themes/default.xml";
+
+        Theme theme = null;
+        try (InputStream in = RSyntaxTextArea.class.getResourceAsStream(themePath)) {
+            if (in != null) {
+                theme = Theme.load(in);
+            }
+        } catch (IOException ignored) {
+        }
+
+        Color editorBg = dark ? new Color(13, 17, 23) : Color.WHITE;               // #0D1117 (GitHub Dark)
+        Color editorFg = dark ? new Color(230, 237, 243) : new Color(31, 35, 40);  // #E6EDF3
+        Color gutterBg = dark ? new Color(22, 27, 34) : new Color(246, 248, 250);  // #161B22
+        Color gutterFg = dark ? new Color(139, 148, 158) : new Color(110, 119, 129);
+        Color borderLine = dark ? new Color(48, 54, 61) : new Color(208, 215, 222);
+
+        RSyntaxTextArea[] areas = threeWay
+            ? new RSyntaxTextArea[]{leftArea, centerArea, rightArea}
+            : new RSyntaxTextArea[]{leftArea, rightArea};
+
+        for (RSyntaxTextArea area : areas) {
+            if (theme != null) {
+                theme.apply(area);
+            }
+            area.setBackground(editorBg);
+            area.setForeground(editorFg);
+            area.setCaretColor(editorFg);
+            area.setCurrentLineHighlightColor(dark ? new Color(255, 255, 255, 12) : new Color(0, 0, 0, 8));
+            area.setFadeCurrentLineHighlight(false);
+        }
+
+        RTextScrollPane[] scrolls = threeWay && centerScroll != null
+            ? new RTextScrollPane[]{leftScroll, centerScroll, rightScroll}
+            : new RTextScrollPane[]{leftScroll, rightScroll};
+
+        for (RTextScrollPane sp : scrolls) {
+            if (sp == null) continue;
+            sp.getViewport().setBackground(editorBg);
+            Gutter g = sp.getGutter();
+            if (g != null) {
+                g.setBackground(gutterBg);
+                g.setLineNumberColor(gutterFg);
+                g.setBorderColor(borderLine);
+            }
         }
     }
 
@@ -182,6 +245,7 @@ public class DiffEditorView extends JPanel {
         area.setEditable(editable);
         area.setCodeFoldingEnabled(true);
         area.setAntiAliasingEnabled(true);
+        area.setHighlightCurrentLine(true);
     }
 
     private void bindCanvases() {
@@ -254,6 +318,11 @@ public class DiffEditorView extends JPanel {
         regexPresetsBtn.addActionListener(e -> openRegexPresetDialog());
 
         row2.add(syncScrollCheck);
+        if (!threeWay) {
+            alignModeCheck.setToolTipText("Sejajarkan baris kiri dan kanan dengan baris kosong seperti tampilan Git diff");
+            alignModeCheck.addActionListener(e -> toggleAlignMode());
+            row2.add(alignModeCheck);
+        }
         row2.add(ignoreWsCheck);
         row2.add(ignoreBlankCheck);
         row2.add(caseInsensitiveCheck);
@@ -311,6 +380,27 @@ public class DiffEditorView extends JPanel {
         wrap.add(topBars, BorderLayout.NORTH);
         wrap.add(headers, BorderLayout.SOUTH);
         return wrap;
+    }
+
+    private void toggleAlignMode() {
+        if (!alignModeCheck.isSelected()) {
+            stripVoidFillersFromEditors();
+        }
+        recompute();
+    }
+
+    private void stripVoidFillersFromEditors() {
+        suppressDocEvents = true;
+        try {
+            String cleanL = DiffEngine.getCleanText(leftArea.getText(), leftFillerMask);
+            String cleanR = DiffEngine.getCleanText(rightArea.getText(), rightFillerMask);
+            leftArea.setText(cleanL);
+            rightArea.setText(cleanR);
+            leftFillerMask = List.of();
+            rightFillerMask = List.of();
+        } finally {
+            suppressDocEvents = false;
+        }
     }
 
     private JPanel createSpacer(int width) {
@@ -408,6 +498,10 @@ public class DiffEditorView extends JPanel {
         leftScroll.getViewport().addChangeListener(e -> {
             updateOverviewViewport(leftScroll);
             if (!syncScrollCheck.isSelected() || isSyncingScroll) return;
+            if (!threeWay && alignModeCheck.isSelected()) {
+                syncScrollExact(leftScroll, rightScroll);
+                return;
+            }
             syncFrom(leftArea, leftScroll, threeWay ? centerArea : rightArea, threeWay ? centerScroll : rightScroll, primaryBlocks, true);
             if (threeWay && centerScroll != null) {
                 syncFrom(centerArea, centerScroll, rightArea, rightScroll, secondaryBlocks, true);
@@ -428,6 +522,10 @@ public class DiffEditorView extends JPanel {
                 updateOverviewViewport(rightScroll);
             }
             if (!syncScrollCheck.isSelected() || isSyncingScroll) return;
+            if (!threeWay && alignModeCheck.isSelected()) {
+                syncScrollExact(rightScroll, leftScroll);
+                return;
+            }
             if (threeWay && centerScroll != null) {
                 syncFrom(rightArea, rightScroll, centerArea, centerScroll, secondaryBlocks, false);
                 syncFrom(centerArea, centerScroll, leftArea, leftScroll, primaryBlocks, false);
@@ -435,6 +533,19 @@ public class DiffEditorView extends JPanel {
                 syncFrom(rightArea, rightScroll, leftArea, leftScroll, primaryBlocks, false);
             }
         });
+    }
+
+    private void syncScrollExact(RTextScrollPane src, RTextScrollPane dst) {
+        if (src == null || dst == null) return;
+        JScrollBar srcBar = src.getVerticalScrollBar();
+        JScrollBar dstBar = dst.getVerticalScrollBar();
+        int dstMax = Math.max(0, dstBar.getMaximum() - dstBar.getMinimum() - dstBar.getVisibleAmount());
+        isSyncingScroll = true;
+        try {
+            dstBar.setValue(Math.max(0, Math.min(dstMax, srcBar.getValue())));
+        } finally {
+            isSyncingScroll = false;
+        }
     }
 
     private void syncFrom(
@@ -537,6 +648,8 @@ public class DiffEditorView extends JPanel {
             leftArea.setCaretPosition(0);
             centerArea.setCaretPosition(0);
             rightArea.setCaretPosition(0);
+            leftFillerMask = List.of();
+            rightFillerMask = List.of();
             syncLinkManager.clear();
             activeDiffIndex = -1;
             activeConflictIndex = -1;
@@ -551,6 +664,8 @@ public class DiffEditorView extends JPanel {
         syncLinkManager.clear();
         activeDiffIndex = -1;
         activeConflictIndex = -1;
+        leftFillerMask = List.of();
+        rightFillerMask = List.of();
         updateSyncLinkButtons();
 
         suppressDocEvents = true;
@@ -652,6 +767,7 @@ public class DiffEditorView extends JPanel {
                                 leftPathField.setText(path.toString());
                                 leftArea.setText(content);
                                 leftArea.setCaretPosition(0);
+                                leftFillerMask = List.of();
                                 applySyntaxStyle(leftArea, path);
                             }
                             case 1 -> {
@@ -666,6 +782,7 @@ public class DiffEditorView extends JPanel {
                                 rightPathField.setText(path.toString());
                                 rightArea.setText(content);
                                 rightArea.setCaretPosition(0);
+                                rightFillerMask = List.of();
                                 applySyntaxStyle(rightArea, path);
                             }
                         }
@@ -745,7 +862,8 @@ public class DiffEditorView extends JPanel {
 
     private void writeCleanText(Path target, String rawText, int slot) {
         try {
-            String clean = DiffEngine.getCleanText(rawText);
+            List<Boolean> mask = (slot == 0) ? leftFillerMask : (slot == 2 ? rightFillerMask : List.of());
+            String clean = DiffEngine.getCleanText(rawText, mask);
             if (target.getParent() != null) {
                 Files.createDirectories(target.getParent());
             }
@@ -772,9 +890,9 @@ public class DiffEditorView extends JPanel {
     }
 
     private void runAutoMerge() {
-        List<String> l = splitLines(DiffEngine.getCleanText(leftArea.getText()));
-        List<String> b = splitLines(DiffEngine.getCleanText(centerArea.getText()));
-        List<String> r = splitLines(DiffEngine.getCleanText(rightArea.getText()));
+        List<String> l = splitLines(DiffEngine.getCleanText(leftArea.getText(), leftFillerMask));
+        List<String> b = splitLines(DiffEngine.getCleanText(centerArea.getText(), List.of()));
+        List<String> r = splitLines(DiffEngine.getCleanText(rightArea.getText(), rightFillerMask));
 
         DiffEngine.MergeResult res = diffEngine.mergeThreeWay(l, b, r);
         String mergedText = String.join("\n", res.mergedLines());
@@ -870,10 +988,17 @@ public class DiffEditorView extends JPanel {
         if (!dstArea.isEditable()) {
             return;
         }
-        List<String> srcLines = splitLines(DiffEngine.getCleanText(srcArea.getText()));
+        List<Boolean> srcMask = (srcArea == leftArea) ? leftFillerMask : (srcArea == rightArea ? rightFillerMask : List.of());
+        List<String> srcLines = splitLines(srcArea.getText());
         int sFrom = Math.max(0, Math.min(srcStart, srcLines.size()));
         int sTo = Math.max(sFrom, Math.min(srcEnd, srcLines.size()));
-        List<String> copied = srcLines.subList(sFrom, sTo);
+        List<String> copied = new ArrayList<>();
+        for (int i = sFrom; i < sTo; i++) {
+            boolean isFiller = i < srcMask.size() && Boolean.TRUE.equals(srcMask.get(i));
+            if (!isFiller) {
+                copied.add(srcLines.get(i));
+            }
+        }
 
         try {
             int docLines = Math.max(1, dstArea.getLineCount());
@@ -927,9 +1052,10 @@ public class DiffEditorView extends JPanel {
 
     private void recompute() {
         long gen = computeGen.incrementAndGet();
-        List<String> lLines = splitLines(DiffEngine.getCleanText(leftArea.getText()));
-        List<String> cLines = threeWay ? splitLines(DiffEngine.getCleanText(centerArea.getText())) : List.of();
-        List<String> rLines = splitLines(DiffEngine.getCleanText(rightArea.getText()));
+        boolean useAligned = !threeWay && alignModeCheck.isSelected();
+        List<String> lLines = splitLines(DiffEngine.getCleanText(leftArea.getText(), leftFillerMask));
+        List<String> cLines = threeWay ? splitLines(DiffEngine.getCleanText(centerArea.getText(), List.of())) : List.of();
+        List<String> rLines = splitLines(DiffEngine.getCleanText(rightArea.getText(), rightFillerMask));
         LinePreProcessor.FilterOptions opts = currentFilterOptions();
         List<SyncLinkManager.SyncLink> links = threeWay ? List.of() : syncLinkManager.getLinks();
 
@@ -942,11 +1068,31 @@ public class DiffEditorView extends JPanel {
                     List<DiffEngine.DiffBlock> conflicts = diffEngine.findConflictBlocks(cLines);
                     Map<Integer, DiffEngine.InlineDiffResult> lcInline = computeInlineMap(lLines, cLines, lc);
                     Map<Integer, DiffEngine.InlineDiffResult> crInline = computeInlineMap(cLines, rLines, cr);
-                    return new DiffComputeResult(lc, cr, conflicts, lcInline, crInline, links, lLines.size(), cLines.size(), rLines.size());
+                    return new DiffComputeResult(lc, cr, conflicts, lcInline, crInline, links, lLines.size(), cLines.size(), rLines.size(), null);
                 } else {
                     List<DiffEngine.DiffBlock> lr = diffEngine.diffTwoWay(lLines, rLines, preProcessor, opts, links);
+                    if (useAligned) {
+                        DiffEngine.AlignedTwoWay aligned = diffEngine.buildAlignedTwoWay(lLines, rLines, lr);
+                        Map<Integer, DiffEngine.InlineDiffResult> lrInline = computeInlineMap(
+                            aligned.leftAlignedLines(),
+                            aligned.rightAlignedLines(),
+                            aligned.alignedBlocks()
+                        );
+                        return new DiffComputeResult(
+                            aligned.alignedBlocks(),
+                            List.of(),
+                            List.of(),
+                            lrInline,
+                            Map.of(),
+                            links,
+                            aligned.leftAlignedLines().size(),
+                            0,
+                            aligned.rightAlignedLines().size(),
+                            aligned
+                        );
+                    }
                     Map<Integer, DiffEngine.InlineDiffResult> lrInline = computeInlineMap(lLines, rLines, lr);
-                    return new DiffComputeResult(lr, List.of(), List.of(), lrInline, Map.of(), links, lLines.size(), 0, rLines.size());
+                    return new DiffComputeResult(lr, List.of(), List.of(), lrInline, Map.of(), links, lLines.size(), 0, rLines.size(), null);
                 }
             }
 
@@ -962,6 +1108,16 @@ public class DiffEditorView extends JPanel {
                     conflictBlocks = res.conflictBlocks();
                     primaryInlineDiffs = res.primaryInlineDiffs();
                     secondaryInlineDiffs = res.secondaryInlineDiffs();
+
+                    if (res.alignedTwoWay() != null) {
+                        DiffEngine.AlignedTwoWay a = res.alignedTwoWay();
+                        leftFillerMask = a.leftIsFiller();
+                        rightFillerMask = a.rightIsFiller();
+                        applyAlignedTextsIfChanged(a.leftAlignedLines(), a.rightAlignedLines());
+                    } else {
+                        leftFillerMask = List.of();
+                        rightFillerMask = List.of();
+                    }
 
                     if (activeDiffIndex >= primaryBlocks.size()) {
                         activeDiffIndex = primaryBlocks.isEmpty() ? -1 : primaryBlocks.size() - 1;
@@ -979,7 +1135,7 @@ public class DiffEditorView extends JPanel {
                         overviewStrip.setOverlayConflicts(conflictBlocks);
                     } else {
                         linkingCanvas.setBlocks(primaryBlocks);
-                        linkingCanvas.setSyncLinks(res.syncLinks());
+                        linkingCanvas.setSyncLinks(res.alignedTwoWay() != null ? List.of() : res.syncLinks());
                         linkingCanvas.setActiveBlockIndex(activeDiffIndex);
                         overviewStrip.setLineCounts(res.leftCount(), res.rightCount());
                         overviewStrip.setBlocks(primaryBlocks);
@@ -994,6 +1150,35 @@ public class DiffEditorView extends JPanel {
                 }
             }
         }.execute();
+    }
+
+    private void applyAlignedTextsIfChanged(List<String> leftAligned, List<String> rightAligned) {
+        String newLeft = String.join("\n", leftAligned);
+        String newRight = String.join("\n", rightAligned);
+        if (newLeft.equals(leftArea.getText()) && newRight.equals(rightArea.getText())) {
+            return;
+        }
+        int scrollY = leftScroll.getVerticalScrollBar().getValue();
+        suppressDocEvents = true;
+        try {
+            if (!newLeft.equals(leftArea.getText())) {
+                leftArea.setText(newLeft);
+            }
+            if (!newRight.equals(rightArea.getText())) {
+                rightArea.setText(newRight);
+            }
+        } finally {
+            suppressDocEvents = false;
+        }
+        SwingUtilities.invokeLater(() -> {
+            isSyncingScroll = true;
+            try {
+                leftScroll.getVerticalScrollBar().setValue(scrollY);
+                rightScroll.getVerticalScrollBar().setValue(scrollY);
+            } finally {
+                isSyncingScroll = false;
+            }
+        });
     }
 
     private Map<Integer, DiffEngine.InlineDiffResult> computeInlineMap(
@@ -1043,11 +1228,27 @@ public class DiffEditorView extends JPanel {
             applyConflictHighlights(centerArea, conflictBlocks, dark);
         } else {
             applyBlockHighlights(leftArea, rightArea, primaryBlocks, primaryInlineDiffs, leftInlineTags, rightInlineTags, dark, true);
+            applyFillerHighlights(leftArea, leftFillerMask, dark);
+            applyFillerHighlights(rightArea, rightFillerMask, dark);
         }
         linkingCanvas.repaint();
         leftCenterCanvas.repaint();
         centerRightCanvas.repaint();
         overviewStrip.repaint();
+    }
+
+    private void applyFillerHighlights(RSyntaxTextArea area, List<Boolean> mask, boolean dark) {
+        if (mask == null || mask.isEmpty()) return;
+        Color fillerColor = dark ? new Color(28, 33, 40) : new Color(243, 244, 246);
+        int maxLines = Math.min(area.getLineCount(), mask.size());
+        for (int line = 0; line < maxLines; line++) {
+            if (Boolean.TRUE.equals(mask.get(line))) {
+                try {
+                    area.addLineHighlight(line, fillerColor);
+                } catch (BadLocationException ignored) {
+                }
+            }
+        }
     }
 
     private void applyBlockHighlights(
@@ -1060,43 +1261,52 @@ public class DiffEditorView extends JPanel {
         boolean dark,
         boolean markActive
     ) {
+        Color gitRemovedLine = dark ? new Color(73, 28, 34) : new Color(255, 235, 233);     // #FFEBE9
+        Color gitInsertedLine = dark ? new Color(23, 61, 39) : new Color(230, 255, 236);    // #E6FFEC
+        Color gitRemovedInline = dark ? new Color(138, 42, 48) : new Color(255, 206, 203);  // #FFCECB
+        Color gitInsertedInline = dark ? new Color(36, 102, 57) : new Color(171, 242, 188); // #ABF2BC
+        Color gitConflictLine = dark ? new Color(62, 50, 20) : new Color(255, 248, 197);    // #FFF8C5
+
+        List<Boolean> srcMask = (srcArea == leftArea) ? leftFillerMask : List.of();
+        List<Boolean> dstMask = (dstArea == rightArea) ? rightFillerMask : List.of();
+
         for (int i = 0; i < blocks.size(); i++) {
             DiffEngine.DiffBlock b = blocks.get(i);
             boolean active = markActive && i == activeDiffIndex;
-            int lineAlpha = active ? (dark ? 95 : 88) : (dark ? 52 : 45);
-            int inlineAlpha = active ? (dark ? 150 : 130) : (dark ? 115 : 95);
 
-            Color c = LinkingCanvas.colorForType(b.type(), dark);
-            Color lineColor = LinkingCanvas.withAlpha(c, lineAlpha);
+            Color leftColor = switch (b.type()) {
+                case CONFLICT -> gitConflictLine;
+                case REMOVED, CHANGED -> active ? (dark ? new Color(95, 34, 42) : new Color(255, 221, 218)) : gitRemovedLine;
+                default -> null;
+            };
+            Color rightColor = switch (b.type()) {
+                case CONFLICT -> gitConflictLine;
+                case INSERTED, CHANGED -> active ? (dark ? new Color(28, 79, 49) : new Color(204, 255, 216)) : gitInsertedLine;
+                default -> null;
+            };
 
-            if (b.type() == DiffEngine.ChangeType.REMOVED || b.type() == DiffEngine.ChangeType.CHANGED || b.type() == DiffEngine.ChangeType.CONFLICT) {
-                highlightLines(srcArea, b.leftStart(), b.leftEnd(), lineColor);
+            if (leftColor != null) {
+                highlightNonFillerLines(srcArea, b.leftStart(), b.leftEnd(), leftColor, srcMask);
             }
-            if (b.type() == DiffEngine.ChangeType.INSERTED || b.type() == DiffEngine.ChangeType.CHANGED || b.type() == DiffEngine.ChangeType.CONFLICT) {
-                highlightLines(dstArea, b.rightStart(), b.rightEnd(), lineColor);
+            if (rightColor != null) {
+                highlightNonFillerLines(dstArea, b.rightStart(), b.rightEnd(), rightColor, dstMask);
             }
 
             DiffEngine.InlineDiffResult inline = inlineMap.get(i);
             if (inline != null) {
-                applyInlineSpans(srcArea, b.leftStart(), inline.leftSpans(), inlineAlpha, dark, srcInlineTags);
-                applyInlineSpans(dstArea, b.rightStart(), inline.rightSpans(), inlineAlpha, dark, dstInlineTags);
+                applyInlineSpansGit(srcArea, b.leftStart(), inline.leftSpans(), gitRemovedInline, srcInlineTags);
+                applyInlineSpansGit(dstArea, b.rightStart(), inline.rightSpans(), gitInsertedInline, dstInlineTags);
             }
         }
     }
 
-    private void applyConflictHighlights(RSyntaxTextArea area, List<DiffEngine.DiffBlock> conflicts, boolean dark) {
-        Color base = LinkingCanvas.colorForType(DiffEngine.ChangeType.CONFLICT, dark);
-        Color lineColor = LinkingCanvas.withAlpha(base, dark ? 95 : 85);
-        for (DiffEngine.DiffBlock c : conflicts) {
-            highlightLines(area, c.baseStart(), c.baseEnd(), lineColor);
-        }
-    }
-
-    private void highlightLines(RSyntaxTextArea area, int startLine, int endLine, Color color) {
+    private void highlightNonFillerLines(RSyntaxTextArea area, int startLine, int endLine, Color color, List<Boolean> fillerMask) {
         int maxLines = area.getLineCount();
         int from = Math.max(0, startLine);
         int to = Math.min(maxLines, endLine);
         for (int line = from; line < to; line++) {
+            boolean isFiller = line < fillerMask.size() && Boolean.TRUE.equals(fillerMask.get(line));
+            if (isFiller) continue;
             try {
                 area.addLineHighlight(line, color);
             } catch (BadLocationException ignored) {
@@ -1104,12 +1314,18 @@ public class DiffEditorView extends JPanel {
         }
     }
 
-    private void applyInlineSpans(
+    private void applyConflictHighlights(RSyntaxTextArea area, List<DiffEngine.DiffBlock> conflicts, boolean dark) {
+        Color lineColor = dark ? new Color(62, 50, 20) : new Color(255, 248, 197);
+        for (DiffEngine.DiffBlock c : conflicts) {
+            highlightNonFillerLines(area, c.baseStart(), c.baseEnd(), lineColor, List.of());
+        }
+    }
+
+    private void applyInlineSpansGit(
         RSyntaxTextArea area,
         int blockStartLine,
         List<DiffEngine.InlineSpan> spans,
-        int alpha,
-        boolean dark,
+        Color color,
         List<Object> tagSink
     ) {
         Highlighter h = area.getHighlighter();
@@ -1123,8 +1339,7 @@ public class DiffEditorView extends JPanel {
                 int s = Math.max(0, Math.min(span.startCol(), lineLen));
                 int e = Math.max(s, Math.min(span.endCol(), lineLen));
                 if (e > s) {
-                    Color c = LinkingCanvas.withAlpha(LinkingCanvas.colorForType(span.type(), dark), alpha);
-                    Object tag = h.addHighlight(lineStart + s, lineStart + e, new DefaultHighlighter.DefaultHighlightPainter(c));
+                    Object tag = h.addHighlight(lineStart + s, lineStart + e, new DefaultHighlighter.DefaultHighlightPainter(color));
                     tagSink.add(tag);
                 }
             } catch (BadLocationException ignored) {
@@ -1331,6 +1546,7 @@ public class DiffEditorView extends JPanel {
         List<SyncLinkManager.SyncLink> syncLinks,
         int leftCount,
         int centerCount,
-        int rightCount
+        int rightCount,
+        DiffEngine.AlignedTwoWay alignedTwoWay
     ) {}
 }

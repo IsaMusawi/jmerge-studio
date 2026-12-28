@@ -10,20 +10,32 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.LocalDateTime;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 
 public class ReportExporter {
 
-    private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+    // --- Signature kompatibilitas scaffold ---
 
     public void exportHtml(Path out, String title, List<DiffEngine.DiffBlock> blocks) throws IOException {
         exportHtml(out, title, "Left", "Right", List.of(), List.of(), blocks);
     }
+
+    public void exportHtmlSlideshow(Path out, String title, List<DiffEngine.DiffBlock> blocks) throws IOException {
+        exportHtmlSlideshow(out, title, "Left", "Right", List.of(), List.of(), blocks);
+    }
+
+    public void exportXml(Path out, List<DiffEngine.DiffBlock> blocks) throws IOException {
+        exportXml(out, "Left", "Right", List.of(), List.of(), blocks);
+    }
+
+    public void exportUnifiedDiff(Path out, String leftName, String rightName, List<String> left, List<String> right)
+        throws IOException {
+        exportUnifiedDiff(out, leftName, rightName, left, right, 3);
+    }
+
+    // --- Overload lengkap Prioritas 3 ---
 
     public void exportHtml(
         Path out,
@@ -34,148 +46,99 @@ public class ReportExporter {
         List<String> rightLines,
         List<DiffEngine.DiffBlock> blocks
     ) throws IOException {
-        List<String> safeL = leftLines == null ? List.of() : leftLines;
-        List<String> safeR = rightLines == null ? List.of() : rightLines;
-        List<DiffEngine.DiffBlock> sorted = sortBlocks(blocks);
-        BlockStats stats = countBlocks(sorted);
-        String now = TS_FMT.format(LocalDateTime.now());
+        ensureParentDir(out);
+        List<DiffEngine.DiffBlock> safeBlocks = blocks == null ? List.of() : blocks;
+        List<String> safeLeft = leftLines == null ? List.of() : leftLines;
+        List<String> safeRight = rightLines == null ? List.of() : rightLines;
 
-        StringBuilder html = new StringBuilder(16_384);
-        html.append("""
-            <!DOCTYPE html>
-            <html lang="id">
-            <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>""").append(escapeHtml(nonEmpty(title, "JMerge Studio Diff Report"))).append("""
-            </title>
-            <style>
-            :root{--bg:#181a1f;--card:#21252b;--fg:#e6e8ec;--muted:#9aa3b2;--border:#323842;
-            --ins-bg:#1c3b2a;--ins-ln:#2ea043;--rem-bg:#422026;--rem-ln:#e5534b;
-            --chg-bg:#1f2e4d;--chg-ln:#4f8ff7;--cnf-bg:#452c16;--cnf-ln:#e39d3b;--empty-bg:#14161a;}
-            body.light{--bg:#f6f8fa;--card:#ffffff;--fg:#1f2328;--muted:#57606a;--border:#d0d7de;
-            --ins-bg:#dafbe1;--ins-ln:#1a7f37;--rem-bg:#ffebe9;--rem-ln:#cf222e;
-            --chg-bg:#ddf4ff;--chg-ln:#0969da;--cnf-bg:#fff8c5;--cnf-ln:#9a6700;--empty-bg:#f0f2f5;}
-            *{box-sizing:border-box}
-            body{margin:0;padding:20px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-            header{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:14px}
-            h1{margin:0 0 6px;font-size:20px}
-            .meta{color:var(--muted);font-size:12px;margin-bottom:10px}
-            .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-            .badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border)}
-            .b-ins{background:var(--ins-bg);border-color:var(--ins-ln)}
-            .b-rem{background:var(--rem-bg);border-color:var(--rem-ln)}
-            .b-chg{background:var(--chg-bg);border-color:var(--chg-ln)}
-            .b-cnf{background:var(--cnf-bg);border-color:var(--cnf-ln)}
-            button{background:var(--card);color:var(--fg);border:1px solid var(--border);padding:5px 10px;border-radius:6px;cursor:pointer}
-            label{font-size:13px;color:var(--muted);cursor:pointer;display:inline-flex;gap:5px;align-items:center}
-            .table-wrap{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:auto}
-            table{width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px}
-            th{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--border);padding:7px 8px;text-align:left;font-family:system-ui,sans-serif;font-size:12px}
-            td{padding:2px 8px;vertical-align:top;white-space:pre-wrap;word-break:break-word;border-bottom:1px solid rgba(128,128,128,0.12)}
-            td.ln{width:48px;text-align:right;color:var(--muted);user-select:none;border-right:1px solid var(--border)}
-            td.code{width:calc(50% - 48px)}
-            td.sep{border-left:1px solid var(--border)}
-            tr.inserted td.r{background:var(--ins-bg)}
-            tr.inserted td.l{background:var(--empty-bg)}
-            tr.removed td.l{background:var(--rem-bg)}
-            tr.removed td.r{background:var(--empty-bg)}
-            tr.changed td{background:var(--chg-bg)}
-            tr.conflict td{background:var(--cnf-bg)}
-            body.only-diff tr.unchanged{display:none}
-            .empty-note{padding:18px;text-align:center;color:var(--muted)}
-            </style>
-            </head>
-            <body>
-            <header>
-            <h1>""").append(escapeHtml(nonEmpty(title, "JMerge Studio Diff Report"))).append("</h1>\n");
-
-        html.append("<div class='meta'>Dibuat: ").append(escapeHtml(now))
-            .append(" | Left: <strong>").append(escapeHtml(nonEmpty(leftName, "Left")))
-            .append("</strong> | Right: <strong>").append(escapeHtml(nonEmpty(rightName, "Right")))
-            .append("</strong></div>\n");
-
-        html.append("<div class='controls'>")
-            .append("<span class='badge'>Total Blok: ").append(sorted.size()).append("</span>")
-            .append("<span class='badge b-ins'>Inserted: ").append(stats.inserted()).append("</span>")
-            .append("<span class='badge b-rem'>Removed: ").append(stats.removed()).append("</span>")
-            .append("<span class='badge b-chg'>Changed: ").append(stats.changed()).append("</span>");
-        if (stats.conflict() > 0) {
-            html.append("<span class='badge b-cnf'>Conflict: ").append(stats.conflict()).append("</span>");
+        int changed = 0, inserted = 0, removed = 0;
+        for (DiffEngine.DiffBlock b : safeBlocks) {
+            if (b.type() == DiffEngine.ChangeType.CHANGED) changed++;
+            else if (b.type() == DiffEngine.ChangeType.INSERTED) inserted++;
+            else if (b.type() == DiffEngine.ChangeType.REMOVED) removed++;
         }
-        html.append("<label><input type='checkbox' onchange=\"document.body.classList.toggle('only-diff',this.checked)\"> Hanya perubahan</label>")
-            .append("<button onclick=\"document.body.classList.toggle('light')\">Tema Dark/Light</button>")
-            .append("</div>\n</header>\n");
 
-        html.append("<div class='table-wrap'>\n");
-        if (safeL.isEmpty() && safeR.isEmpty()) {
-            if (sorted.isEmpty()) {
-                html.append("<div class='empty-note'>Tidak ada perbedaan ditemukan.</div>\n");
-            } else {
-                html.append("<table><thead><tr><th>Tipe</th><th>Left Range</th><th>Right Range</th></tr></thead><tbody>\n");
-                for (DiffEngine.DiffBlock b : sorted) {
-                    String cls = b.type().name().toLowerCase(Locale.ROOT);
-                    html.append("<tr class='").append(cls).append("'><td>").append(b.type())
-                        .append("</td><td>").append(formatRange(b.leftStart(), b.leftEnd()))
-                        .append("</td><td>").append(formatRange(b.rightStart(), b.rightEnd()))
-                        .append("</td></tr>\n");
-                }
-                html.append("</tbody></table>\n");
-            }
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("<!doctype html><html lang=\"id\"><head><meta charset=\"UTF-8\">")
+          .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+          .append("<title>").append(escapeHtml(safeTitle(title))).append("</title>")
+          .append("<style>")
+          .append(":root{--bg:#121417;--panel:#1c2026;--text:#e6edf3;--muted:#8b949e;--border:#30363d;")
+          .append("--ins:#173d27;--del:#491c22;--chg:#3e3214;--ins-b:#2ea043;--del-b:#f85149;--chg-b:#d29922}")
+          .append("body.light{--bg:#f6f8fa;--panel:#ffffff;--text:#1f2328;--muted:#57606a;--border:#d0d7de;")
+          .append("--ins:#e6ffec;--del:#ffebe9;--chg:#fff8c5;}")
+          .append("body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:18px}")
+          .append("header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}")
+          .append(".meta{font-size:12px;color:var(--muted)}")
+          .append(".badges{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}")
+          .append(".badge{padding:4px 10px;border-radius:999px;font-size:12px;border:1px solid var(--border);background:var(--panel)}")
+          .append("button{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer}")
+          .append(".block{background:var(--panel);border:1px solid var(--border);border-radius:8px;margin-bottom:12px;overflow:hidden}")
+          .append(".bhead{padding:6px 10px;font-size:12px;font-weight:600;border-bottom:1px solid var(--border);display:flex;justify-content:space-between}")
+          .append(".bhead.INSERTED{background:var(--ins);border-left:4px solid var(--ins-b)}")
+          .append(".bhead.REMOVED{background:var(--del);border-left:4px solid var(--del-b)}")
+          .append(".bhead.CHANGED{background:var(--chg);border-left:4px solid var(--chg-b)}")
+          .append("table{width:100%;border-collapse:collapse;table-layout:fixed;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}")
+          .append("td{vertical-align:top;padding:3px 6px;border-bottom:1px solid var(--border);white-space:pre-wrap;word-break:break-word}")
+          .append("td.ln{width:46px;text-align:right;color:var(--muted);user-select:none}")
+          .append("td.left.REMOVED,td.left.CHANGED{background:var(--del)}")
+          .append("td.right.INSERTED,td.right.CHANGED{background:var(--ins)}")
+          .append("th{padding:5px 8px;text-align:left;background:var(--bg);border-bottom:1px solid var(--border);font-size:12px}")
+          .append("</style></head><body>");
+
+        sb.append("<header><div><h1 style=\"margin:0;font-size:20px\">").append(escapeHtml(safeTitle(title))).append("</h1>")
+          .append("<div class=\"meta\">").append(escapeHtml(safeStr(leftName, "Left")))
+          .append(" ↔ ").append(escapeHtml(safeStr(rightName, "Right")))
+          .append(" • ").append(escapeHtml(nowFormatted())).append("</div></div>")
+          .append("<button onclick=\"document.body.classList.toggle('light')\">Ganti Tema</button></header>");
+
+        sb.append("<div class=\"badges\">")
+          .append("<span class=\"badge\">Total Blok: ").append(safeBlocks.size()).append("</span>")
+          .append("<span class=\"badge\">Changed: ").append(changed).append("</span>")
+          .append("<span class=\"badge\">Inserted: ").append(inserted).append("</span>")
+          .append("<span class=\"badge\">Removed: ").append(removed).append("</span>")
+          .append("</div>");
+
+        if (safeBlocks.isEmpty()) {
+            sb.append("<div class=\"block\"><div class=\"bhead\">Tidak ada perbedaan terdeteksi.</div></div>");
         } else {
-            html.append("<table><thead><tr><th>#</th><th>").append(escapeHtml(nonEmpty(leftName, "Left")))
-                .append("</th><th>#</th><th>").append(escapeHtml(nonEmpty(rightName, "Right")))
-                .append("</th></tr></thead><tbody>\n");
-            int prevL = 0;
-            int prevR = 0;
-            for (DiffEngine.DiffBlock b : sorted) {
-                int bLStart = Math.max(prevL, Math.min(b.leftStart(), safeL.size()));
-                int bRStart = Math.max(prevR, Math.min(b.rightStart(), safeR.size()));
-                int unchRows = Math.max(bLStart - prevL, bRStart - prevR);
-                for (int k = 0; k < unchRows; k++) {
-                    int li = prevL + k;
-                    int ri = prevR + k;
-                    appendSideBySideRow(
-                        html, "unchanged",
-                        li < bLStart ? (li + 1) : -1, li < bLStart ? safeL.get(li) : "",
-                        ri < bRStart ? (ri + 1) : -1, ri < bRStart ? safeR.get(ri) : ""
-                    );
-                }
+            boolean hasLineText = !safeLeft.isEmpty() || !safeRight.isEmpty();
+            int idx = 1;
+            for (DiffEngine.DiffBlock b : safeBlocks) {
+                sb.append("<div class=\"block\">")
+                  .append("<div class=\"bhead ").append(b.type().name()).append("\">")
+                  .append("<span>#").append(idx++).append(" — ").append(b.type().name()).append("</span>")
+                  .append("<span>L:").append(b.leftStart() + 1).append(" (").append(b.leftCount()).append(")  |  ")
+                  .append("R:").append(b.rightStart() + 1).append(" (").append(b.rightCount()).append(")</span>")
+                  .append("</div>");
 
-                int bLEnd = Math.max(bLStart, Math.min(b.leftEnd(), safeL.size()));
-                int bREnd = Math.max(bRStart, Math.min(b.rightEnd(), safeR.size()));
-                int blkRows = Math.max(bLEnd - bLStart, bREnd - bRStart);
-                String cls = b.type().name().toLowerCase(Locale.ROOT);
-                for (int k = 0; k < blkRows; k++) {
-                    int li = bLStart + k;
-                    int ri = bRStart + k;
-                    appendSideBySideRow(
-                        html, cls,
-                        li < bLEnd ? (li + 1) : -1, li < bLEnd ? safeL.get(li) : "",
-                        ri < bREnd ? (ri + 1) : -1, ri < bREnd ? safeR.get(ri) : ""
-                    );
+                if (hasLineText) {
+                    sb.append("<table><thead><tr>")
+                      .append("<th style=\"width:46px\">#</th><th>").append(escapeHtml(safeStr(leftName, "Left"))).append("</th>")
+                      .append("<th style=\"width:46px\">#</th><th>").append(escapeHtml(safeStr(rightName, "Right"))).append("</th>")
+                      .append("</tr></thead><tbody>");
+                    int maxRows = Math.max(b.leftCount(), b.rightCount());
+                    for (int i = 0; i < maxRows; i++) {
+                        int li = b.leftStart() + i;
+                        int ri = b.rightStart() + i;
+                        boolean showL = i < b.leftCount() && li >= 0 && li < safeLeft.size();
+                        boolean showR = i < b.rightCount() && ri >= 0 && ri < safeRight.size();
+                        String lClass = showL ? b.type().name() : "";
+                        String rClass = showR ? b.type().name() : "";
+                        sb.append("<tr>")
+                          .append("<td class=\"ln\">").append(showL ? (li + 1) : "").append("</td>")
+                          .append("<td class=\"left ").append(lClass).append("\">").append(showL ? escapeHtml(safeLeft.get(li)) : "").append("</td>")
+                          .append("<td class=\"ln\">").append(showR ? (ri + 1) : "").append("</td>")
+                          .append("<td class=\"right ").append(rClass).append("\">").append(showR ? escapeHtml(safeRight.get(ri)) : "").append("</td>")
+                          .append("</tr>");
+                    }
+                    sb.append("</tbody></table>");
                 }
-                prevL = bLEnd;
-                prevR = bREnd;
+                sb.append("</div>");
             }
-            int tailRows = Math.max(safeL.size() - prevL, safeR.size() - prevR);
-            for (int k = 0; k < tailRows; k++) {
-                int li = prevL + k;
-                int ri = prevR + k;
-                appendSideBySideRow(
-                    html, "unchanged",
-                    li < safeL.size() ? (li + 1) : -1, li < safeL.size() ? safeL.get(li) : "",
-                    ri < safeR.size() ? (ri + 1) : -1, ri < safeR.size() ? safeR.get(ri) : ""
-                );
-            }
-            html.append("</tbody></table>\n");
         }
-        html.append("</div>\n</body>\n</html>\n");
-        writeUtf8(out, html.toString());
-    }
-
-    public void exportHtmlSlideshow(Path out, String title, List<DiffEngine.DiffBlock> blocks) throws IOException {
-        exportHtmlSlideshow(out, title, "Left", "Right", List.of(), List.of(), blocks);
+        sb.append("</body></html>");
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
 
     public void exportHtmlSlideshow(
@@ -187,198 +150,155 @@ public class ReportExporter {
         List<String> rightLines,
         List<DiffEngine.DiffBlock> blocks
     ) throws IOException {
-        List<String> safeL = leftLines == null ? List.of() : leftLines;
-        List<String> safeR = rightLines == null ? List.of() : rightLines;
-        List<DiffEngine.DiffBlock> sorted = sortBlocks(blocks);
+        ensureParentDir(out);
+        List<DiffEngine.DiffBlock> safeBlocks = blocks == null ? List.of() : blocks;
+        List<String> safeLeft = leftLines == null ? List.of() : leftLines;
+        List<String> safeRight = rightLines == null ? List.of() : rightLines;
+        boolean hasLineText = !safeLeft.isEmpty() || !safeRight.isEmpty();
 
-        StringBuilder json = new StringBuilder("[");
-        for (int i = 0; i < sorted.size(); i++) {
-            if (i > 0) json.append(',');
-            DiffEngine.DiffBlock b = sorted.get(i);
-            String lSnippet = extractContextSnippet(safeL, b.leftStart(), b.leftEnd(), 2);
-            String rSnippet = extractContextSnippet(safeR, b.rightStart(), b.rightEnd(), 2);
-            json.append('{')
-                .append("\"type\":\"").append(escapeJson(b.type().name())).append("\",")
-                .append("\"leftRange\":\"").append(escapeJson(formatRange(b.leftStart(), b.leftEnd()))).append("\",")
-                .append("\"rightRange\":\"").append(escapeJson(formatRange(b.rightStart(), b.rightEnd()))).append("\",")
-                .append("\"left\":\"").append(escapeJson(lSnippet)).append("\",")
-                .append("\"right\":\"").append(escapeJson(rSnippet)).append("\"")
-                .append('}');
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("<!doctype html><html lang=\"id\"><head><meta charset=\"UTF-8\">")
+          .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+          .append("<title>").append(escapeHtml(safeTitle(title))).append(" — Slideshow</title>")
+          .append("<style>")
+          .append("body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0d1117;color:#e6edf3;margin:0;display:flex;flex-direction:column;min-height:100vh}")
+          .append(".topbar{padding:12px 18px;background:#161b22;border-bottom:1px solid #30363d;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}")
+          .append(".progress{height:4px;background:#21262d;width:100%}.bar{height:100%;background:#58a6ff;width:0;transition:width .2s}")
+          .append(".stage{flex:1;padding:18px;max-width:1280px;width:100%;box-sizing:border-box;margin:0 auto}")
+          .append(".slide{display:none;background:#161b22;border:1px solid #30363d;border-radius:10px;overflow:hidden}")
+          .append(".slide.active{display:block}")
+          .append(".shead{padding:12px 16px;font-weight:600;border-bottom:1px solid #30363d;display:flex;justify-content:space-between}")
+          .append(".shead.INSERTED{background:#173d27}.shead.REMOVED{background:#491c22}.shead.CHANGED{background:#3e3214}")
+          .append("table{width:100%;border-collapse:collapse;table-layout:fixed;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}")
+          .append("td{vertical-align:top;padding:4px 8px;border-bottom:1px solid #21262d;white-space:pre-wrap;word-break:break-word}")
+          .append("td.ln{width:46px;color:#8b949e;text-align:right}td.del{background:#491c22}td.ins{background:#173d27}")
+          .append("th{padding:6px 8px;text-align:left;background:#0d1117;border-bottom:1px solid #30363d;font-size:12px}")
+          .append(".controls{display:flex;gap:8px;align-items:center}")
+          .append("button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:13px}")
+          .append("button:hover:not(:disabled){background:#30363d}button:disabled{opacity:.4;cursor:not-allowed}")
+          .append(".hint{font-size:12px;color:#8b949e;text-align:center;padding:8px}")
+          .append("</style></head><body>");
+
+        sb.append("<div class=\"topbar\">")
+          .append("<div><strong>").append(escapeHtml(safeTitle(title))).append("</strong>")
+          .append(" <span style=\"color:#8b949e;font-size:12px\">(")
+          .append(escapeHtml(safeStr(leftName, "Left"))).append(" ↔ ").append(escapeHtml(safeStr(rightName, "Right")))
+          .append(")</span></div>")
+          .append("<div class=\"controls\">")
+          .append("<button id=\"prevBtn\">← Prev</button>")
+          .append("<span id=\"counter\" style=\"font-size:13px;min-width:90px;text-align:center\">0 / 0</span>")
+          .append("<button id=\"nextBtn\">Next →</button>")
+          .append("</div></div>")
+          .append("<div class=\"progress\"><div id=\"bar\" class=\"bar\"></div></div>")
+          .append("<div class=\"stage\">");
+
+        if (safeBlocks.isEmpty()) {
+            sb.append("<div class=\"slide active\"><div class=\"shead\">Tidak ada perbedaan ditemukan.</div></div>");
+        } else {
+            for (int idx = 0; idx < safeBlocks.size(); idx++) {
+                DiffEngine.DiffBlock b = safeBlocks.get(idx);
+                sb.append("<div class=\"slide").append(idx == 0 ? " active" : "").append("\">")
+                  .append("<div class=\"shead ").append(b.type().name()).append("\">")
+                  .append("<span>Slide ").append(idx + 1).append(" / ").append(safeBlocks.size()).append(" — ").append(b.type().name()).append("</span>")
+                  .append("<span>L:").append(b.leftStart() + 1).append(" (").append(b.leftCount()).append(")  |  ")
+                  .append("R:").append(b.rightStart() + 1).append(" (").append(b.rightCount()).append(")</span>")
+                  .append("</div>");
+                if (hasLineText) {
+                    sb.append("<table><thead><tr>")
+                      .append("<th style=\"width:46px\">#</th><th>").append(escapeHtml(safeStr(leftName, "Left"))).append("</th>")
+                      .append("<th style=\"width:46px\">#</th><th>").append(escapeHtml(safeStr(rightName, "Right"))).append("</th>")
+                      .append("</tr></thead><tbody>");
+                    int maxRows = Math.max(b.leftCount(), b.rightCount());
+                    for (int i = 0; i < maxRows; i++) {
+                        int li = b.leftStart() + i;
+                        int ri = b.rightStart() + i;
+                        boolean showL = i < b.leftCount() && li >= 0 && li < safeLeft.size();
+                        boolean showR = i < b.rightCount() && ri >= 0 && ri < safeRight.size();
+                        sb.append("<tr>")
+                          .append("<td class=\"ln\">").append(showL ? (li + 1) : "").append("</td>")
+                          .append("<td class=\"").append(showL ? "del" : "").append("\">").append(showL ? escapeHtml(safeLeft.get(li)) : "").append("</td>")
+                          .append("<td class=\"ln\">").append(showR ? (ri + 1) : "").append("</td>")
+                          .append("<td class=\"").append(showR ? "ins" : "").append("\">").append(showR ? escapeHtml(safeRight.get(ri)) : "").append("</td>")
+                          .append("</tr>");
+                    }
+                    sb.append("</tbody></table>");
+                }
+                sb.append("</div>");
+            }
         }
-        json.append(']');
 
-        String safeTitle = nonEmpty(title, "JMerge Studio Slideshow");
-        String html = """
-            <!DOCTYPE html>
-            <html lang="id">
-            <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>""" + escapeHtml(safeTitle) + """
-            </title>
-            <style>
-            :root{--bg:#121418;--card:#1d2129;--fg:#e8ebf0;--muted:#98a2b3;--border:#2e3440;
-            --ins:#2ea043;--rem:#e5534b;--chg:#4f8ff7;--cnf:#e39d3b;}
-            body{margin:0;padding:24px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
-            .wrap{max-width:1180px;margin:0 auto}
-            .top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px}
-            h1{margin:0;font-size:20px}
-            .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-            button{background:var(--card);color:var(--fg);border:1px solid var(--border);padding:7px 14px;border-radius:6px;cursor:pointer;font-size:13px}
-            button:hover{border-color:#6e7681}
-            .progress{height:6px;background:var(--card);border-radius:999px;overflow:hidden;margin-bottom:14px;border:1px solid var(--border)}
-            .bar{height:100%;background:var(--chg);width:0%;transition:width .2s ease}
-            .card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px}
-            .head{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
-            .pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:var(--chg);color:#fff}
-            .pill.INSERTED{background:var(--ins)}.pill.REMOVED{background:var(--rem)}.pill.CONFLICT{background:var(--cnf)}
-            .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-            @media(max-width:760px){.grid{grid-template-columns:1fr}}
-            .pane{background:#0f1115;border:1px solid var(--border);border-radius:8px;overflow:hidden}
-            .pane h3{margin:0;padding:8px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
-            pre{margin:0;padding:12px;overflow:auto;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;min-height:140px;white-space:pre}
-            .hint{margin-top:10px;font-size:12px;color:var(--muted)}
-            </style>
-            </head>
-            <body>
-            <div class="wrap">
-              <div class="top">
-                <h1>""" + escapeHtml(safeTitle) + """
-            </h1>
-                <div class="controls">
-                  <button onclick="go(0)">|&lt;</button>
-                  <button onclick="step(-1)">&lt; Prev</button>
-                  <span id="counter" style="font-size:13px;min-width:70px;text-align:center">0 / 0</span>
-                  <button onclick="step(1)">Next &gt;</button>
-                  <button onclick="go(slides.length-1)">&gt;|</button>
-                  <button id="playBtn" onclick="togglePlay()">Auto-Play</button>
-                </div>
-              </div>
-              <div class="progress"><div class="bar" id="bar"></div></div>
-              <div class="card" id="card">
-                <div class="head">
-                  <span class="pill" id="type">-</span>
-                  <span id="ranges" style="font-size:13px;color:var(--muted)"></span>
-                </div>
-                <div class="grid">
-                  <div class="pane"><h3>""" + escapeHtml(nonEmpty(leftName, "Left")) + """
-            </h3><pre id="leftPre"></pre></div>
-                  <div class="pane"><h3>""" + escapeHtml(nonEmpty(rightName, "Right")) + """
-            </h3><pre id="rightPre"></pre></div>
-                </div>
-              </div>
-              <div class="hint">Pintasan keyboard: Panah Kiri / Kanan untuk pindah slide, Spasi untuk Auto-Play / Pause.</div>
-            </div>
-            <script>
-            const slides = """ + json + """
-            ;
-            let idx = 0, timer = null;
-            function render() {
-              const counter = document.getElementById('counter');
-              const bar = document.getElementById('bar');
-              const typeEl = document.getElementById('type');
-              const ranges = document.getElementById('ranges');
-              const leftPre = document.getElementById('leftPre');
-              const rightPre = document.getElementById('rightPre');
-              if (!slides.length) {
-                counter.textContent = '0 / 0';
-                bar.style.width = '100%';
-                typeEl.textContent = 'IDENTIK';
-                typeEl.className = 'pill INSERTED';
-                ranges.textContent = 'Tidak ada perbedaan ditemukan.';
-                leftPre.textContent = '';
-                rightPre.textContent = '';
-                return;
-              }
-              const s = slides[idx];
-              counter.textContent = (idx + 1) + ' / ' + slides.length;
-              bar.style.width = (((idx + 1) / slides.length) * 100) + '%';
-              typeEl.textContent = s.type;
-              typeEl.className = 'pill ' + s.type;
-              ranges.textContent = 'Left [' + s.leftRange + ']  <-->  Right [' + s.rightRange + ']';
-              leftPre.textContent = s.left || '(kosong / hanya metadata blok)';
-              rightPre.textContent = s.right || '(kosong / hanya metadata blok)';
-            }
-            function go(n) {
-              if (!slides.length) return;
-              idx = ((n % slides.length) + slides.length) % slides.length;
-              render();
-            }
-            function step(delta) { go(idx + delta); }
-            function togglePlay() {
-              const btn = document.getElementById('playBtn');
-              if (timer) {
-                clearInterval(timer); timer = null; btn.textContent = 'Auto-Play';
-              } else {
-                btn.textContent = 'Pause';
-                timer = setInterval(() => step(1), 2500);
-              }
-            }
-            document.addEventListener('keydown', (e) => {
-              if (e.key === 'ArrowRight') step(1);
-              else if (e.key === 'ArrowLeft') step(-1);
-              else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-            });
-            render();
-            </script>
-            </body>
-            </html>
-            """;
-        writeUtf8(out, html);
-    }
+        sb.append("</div>")
+          .append("<div class=\"hint\">Gunakan tombol panah kiri/kanan (← / →) atau Home/End untuk berpindah antar perubahan.</div>")
+          .append("<script>")
+          .append("const slides=[...document.querySelectorAll('.slide')];let i=0;")
+          .append("const counter=document.getElementById('counter'),bar=document.getElementById('bar');")
+          .append("const prev=document.getElementById('prevBtn'),next=document.getElementById('nextBtn');")
+          .append("function show(n){if(!slides.length)return;i=Math.max(0,Math.min(slides.length-1,n));")
+          .append("slides.forEach((s,idx)=>s.classList.toggle('active',idx===i));")
+          .append("counter.textContent=(i+1)+' / '+slides.length;")
+          .append("bar.style.width=((i+1)/slides.length*100)+'%';")
+          .append("prev.disabled=i===0;next.disabled=i===slides.length-1;}")
+          .append("prev.onclick=()=>show(i-1);next.onclick=()=>show(i+1);")
+          .append("document.addEventListener('keydown',e=>{if(e.key==='ArrowRight')show(i+1);")
+          .append("else if(e.key==='ArrowLeft')show(i-1);else if(e.key==='Home')show(0);")
+          .append("else if(e.key==='End')show(slides.length-1);});")
+          .append("show(0);</script></body></html>");
 
-    public void exportXml(Path out, List<DiffEngine.DiffBlock> blocks) throws IOException {
-        exportXml(out, "JMerge Studio Diff Report", "Left", "Right", List.of(), List.of(), blocks);
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
 
     public void exportXml(
         Path out,
-        String title,
         String leftName,
         String rightName,
         List<String> leftLines,
         List<String> rightLines,
         List<DiffEngine.DiffBlock> blocks
     ) throws IOException {
-        List<String> safeL = leftLines == null ? List.of() : leftLines;
-        List<String> safeR = rightLines == null ? List.of() : rightLines;
-        List<DiffEngine.DiffBlock> sorted = sortBlocks(blocks);
-        BlockStats stats = countBlocks(sorted);
+        ensureParentDir(out);
+        List<DiffEngine.DiffBlock> safeBlocks = blocks == null ? List.of() : blocks;
+        List<String> safeLeft = leftLines == null ? List.of() : leftLines;
+        List<String> safeRight = rightLines == null ? List.of() : rightLines;
 
-        StringBuilder xml = new StringBuilder(8_192);
-        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        xml.append("<diff-report title=\"").append(escapeXml(nonEmpty(title, "Diff Report")))
-            .append("\" left=\"").append(escapeXml(nonEmpty(leftName, "Left")))
-            .append("\" right=\"").append(escapeXml(nonEmpty(rightName, "Right")))
-            .append("\" generatedAt=\"").append(escapeXml(TS_FMT.format(LocalDateTime.now())))
-            .append("\">\n");
-        xml.append("  <summary totalBlocks=\"").append(sorted.size())
-            .append("\" inserted=\"").append(stats.inserted())
-            .append("\" removed=\"").append(stats.removed())
-            .append("\" changed=\"").append(stats.changed())
-            .append("\" conflict=\"").append(stats.conflict())
-            .append("\" />\n");
-        xml.append("  <blocks>\n");
-        for (DiffEngine.DiffBlock b : sorted) {
-            xml.append("    <block type=\"").append(escapeXml(b.type().name()))
-                .append("\" leftStart=\"").append(b.leftStart())
-                .append("\" leftEnd=\"").append(b.leftEnd())
-                .append("\" rightStart=\"").append(b.rightStart())
-                .append("\" rightEnd=\"").append(b.rightEnd())
-                .append("\" baseStart=\"").append(b.baseStart())
-                .append("\" baseEnd=\"").append(b.baseEnd())
-                .append("\">\n");
-            appendXmlSide(xml, "left", safeL, b.leftStart(), b.leftEnd());
-            appendXmlSide(xml, "right", safeR, b.rightStart(), b.rightEnd());
-            xml.append("    </block>\n");
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        sb.append("<diffReport left=\"").append(escapeXml(safeStr(leftName, "Left")))
+          .append("\" right=\"").append(escapeXml(safeStr(rightName, "Right")))
+          .append("\" generatedAt=\"").append(escapeXml(nowFormatted()))
+          .append("\" blockCount=\"").append(safeBlocks.size()).append("\">\n");
+
+        for (DiffEngine.DiffBlock b : safeBlocks) {
+            sb.append("  <block type=\"").append(b.type().name())
+              .append("\" leftStart=\"").append(b.leftStart() + 1)
+              .append("\" leftCount=\"").append(b.leftCount())
+              .append("\" rightStart=\"").append(b.rightStart() + 1)
+              .append("\" rightCount=\"").append(b.rightCount()).append("\">\n");
+            if (!safeLeft.isEmpty() && b.leftCount() > 0) {
+                sb.append("    <leftLines>\n");
+                for (int i = 0; i < b.leftCount(); i++) {
+                    int li = b.leftStart() + i;
+                    if (li >= 0 && li < safeLeft.size()) {
+                        sb.append("      <line number=\"").append(li + 1).append("\">")
+                          .append(escapeXml(safeLeft.get(li))).append("</line>\n");
+                    }
+                }
+                sb.append("    </leftLines>\n");
+            }
+            if (!safeRight.isEmpty() && b.rightCount() > 0) {
+                sb.append("    <rightLines>\n");
+                for (int i = 0; i < b.rightCount(); i++) {
+                    int ri = b.rightStart() + i;
+                    if (ri >= 0 && ri < safeRight.size()) {
+                        sb.append("      <line number=\"").append(ri + 1).append("\">")
+                          .append(escapeXml(safeRight.get(ri))).append("</line>\n");
+                    }
+                }
+                sb.append("    </rightLines>\n");
+            }
+            sb.append("  </block>\n");
         }
-        xml.append("  </blocks>\n");
-        xml.append("</diff-report>\n");
-        writeUtf8(out, xml.toString());
-    }
-
-    public void exportUnifiedDiff(Path out, String leftName, String rightName, List<String> left, List<String> right) throws IOException {
-        exportUnifiedDiff(out, leftName, rightName, left, right, 3);
+        sb.append("</diffReport>\n");
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
 
     public void exportUnifiedDiff(
@@ -387,314 +307,146 @@ public class ReportExporter {
         String rightName,
         List<String> left,
         List<String> right,
-        int contextSize
+        int contextLines
     ) throws IOException {
-        List<String> safeL = left == null ? List.of() : left;
-        List<String> safeR = right == null ? List.of() : right;
-        Patch<String> patch = DiffUtils.diff(safeL, safeR);
+        ensureParentDir(out);
+        List<String> safeLeft = left == null ? List.of() : left;
+        List<String> safeRight = right == null ? List.of() : right;
+        String safeLName = safeStr(leftName, "left");
+        String safeRName = safeStr(rightName, "right");
+
+        Patch<String> patch = DiffUtils.diff(safeLeft, safeRight);
         List<String> unified = UnifiedDiffUtils.generateUnifiedDiff(
-            nonEmpty(leftName, "a/left"),
-            nonEmpty(rightName, "b/right"),
-            safeL,
+            safeLName,
+            safeRName,
+            safeLeft,
             patch,
-            Math.max(0, contextSize)
+            Math.max(0, contextLines)
         );
-        String content = unified.isEmpty() ? "" : (String.join("\n", unified) + "\n");
-        writeUtf8(out, content);
+        if (unified.isEmpty()) {
+            unified = List.of("--- " + safeLName, "+++ " + safeRName);
+        }
+        Files.writeString(out, String.join("\n", unified) + "\n", StandardCharsets.UTF_8);
     }
 
     public void exportFolderHtml(
         Path out,
         String title,
-        String sourcePath,
-        String targetPath,
+        String sourceName,
+        String targetName,
         List<FolderSyncEngine.CompareEntry> entries
     ) throws IOException {
-        List<FolderSyncEngine.CompareEntry> safe = entries == null ? List.of() : entries;
-        int changed = 0, inserted = 0, removed = 0, unchanged = 0, folders = 0;
-        for (FolderSyncEngine.CompareEntry e : safe) {
+        ensureParentDir(out);
+        List<FolderSyncEngine.CompareEntry> safeEntries = entries == null ? List.of() : entries;
+
+        int changed = 0, inserted = 0, removed = 0, unchanged = 0;
+        for (FolderSyncEngine.CompareEntry e : safeEntries) {
             switch (e.status()) {
                 case CHANGED -> changed++;
                 case INSERTED -> inserted++;
                 case REMOVED -> removed++;
                 case UNCHANGED -> unchanged++;
-                case FOLDER -> folders++;
+                default -> {}
             }
         }
 
-        StringBuilder html = new StringBuilder(16_384);
-        html.append("""
-            <!DOCTYPE html>
-            <html lang="id">
-            <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>""").append(escapeHtml(nonEmpty(title, "JMerge Studio Folder Report"))).append("""
-            </title>
-            <style>
-            :root{--bg:#181a1f;--card:#21252b;--fg:#e6e8ec;--muted:#9aa3b2;--border:#323842;
-            --ins:#1c3b2a;--rem:#422026;--chg:#1f2e4d;}
-            body.light{--bg:#f6f8fa;--card:#ffffff;--fg:#1f2328;--muted:#57606a;--border:#d0d7de;
-            --ins:#dafbe1;--rem:#ffebe9;--chg:#ddf4ff;}
-            body{margin:0;padding:20px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
-            header{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:14px}
-            h1{margin:0 0 6px;font-size:20px}
-            .meta{font-size:12px;color:var(--muted);margin-bottom:10px;word-break:break-all}
-            .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-            input[type=search],button,select{background:var(--card);color:var(--fg);border:1px solid var(--border);padding:5px 10px;border-radius:6px;font-size:13px}
-            .wrap{background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:auto}
-            table{width:100%;border-collapse:collapse;font-size:13px}
-            th,td{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left}
-            td.num{text-align:right;font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
-            tr.CHANGED{background:var(--chg)}tr.INSERTED{background:var(--ins)}tr.REMOVED{background:var(--rem)}
-            tr.FOLDER td:first-child{font-weight:600}
-            </style>
-            </head>
-            <body>
-            <header>
-            <h1>""").append(escapeHtml(nonEmpty(title, "JMerge Studio Folder Report"))).append("</h1>\n");
-        html.append("<div class='meta'>Dibuat: ").append(escapeHtml(TS_FMT.format(LocalDateTime.now())))
-            .append(" | Source: <strong>").append(escapeHtml(nonEmpty(sourcePath, "-")))
-            .append("</strong> | Target: <strong>").append(escapeHtml(nonEmpty(targetPath, "-")))
-            .append("</strong></div>\n");
-        html.append("<div class='controls'>")
-            .append("<span>Total: <b>").append(safe.size()).append("</b></span>")
-            .append("<span>Changed: <b>").append(changed).append("</b></span>")
-            .append("<span>Inserted: <b>").append(inserted).append("</b></span>")
-            .append("<span>Removed: <b>").append(removed).append("</b></span>")
-            .append("<span>Unchanged: <b>").append(unchanged).append("</b></span>")
-            .append("<span>Folder: <b>").append(folders).append("</b></span>")
-            .append("<select id='flt' onchange='applyFlt()'>")
-            .append("<option value='ALL'>Semua</option>")
-            .append("<option value='DIFF'>Hanya Perbedaan</option>")
-            .append("<option value='CHANGED'>Changed</option>")
-            .append("<option value='INSERTED'>Inserted</option>")
-            .append("<option value='REMOVED'>Removed</option>")
-            .append("<option value='UNCHANGED'>Unchanged</option>")
-            .append("</select>")
-            .append("<input type='search' id='q' placeholder='Cari path...' oninput='applyFlt()'>")
-            .append("<button onclick=\"document.body.classList.toggle('light')\">Tema Dark/Light</button>")
-            .append("</div>\n</header>\n");
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("<!doctype html><html lang=\"id\"><head><meta charset=\"UTF-8\">")
+          .append("<title>").append(escapeHtml(safeTitle(title))).append("</title>")
+          .append("<style>")
+          .append("body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#121417;color:#e6edf3;padding:20px;margin:0}")
+          .append(".meta{font-size:12px;color:#8b949e;margin-bottom:12px}")
+          .append("table{width:100%;border-collapse:collapse;background:#1c2026;border:1px solid #30363d;font-size:13px}")
+          .append("th,td{padding:7px 10px;border-bottom:1px solid #30363d;text-align:left}")
+          .append("th{background:#0d1117}")
+          .append(".st{font-weight:600}.CHANGED{color:#d29922}.INSERTED{color:#3fb950}.REMOVED{color:#f85149}.UNCHANGED{color:#8b949e}")
+          .append("</style></head><body>")
+          .append("<h1 style=\"margin:0 0 4px\">").append(escapeHtml(safeTitle(title))).append("</h1>")
+          .append("<div class=\"meta\">Source: ").append(escapeHtml(safeStr(sourceName, "Source")))
+          .append(" | Target: ").append(escapeHtml(safeStr(targetName, "Target")))
+          .append(" | Changed: ").append(changed).append(" | Inserted: ").append(inserted)
+          .append(" | Removed: ").append(removed).append(" | Unchanged: ").append(unchanged)
+          .append(" | ").append(escapeHtml(nowFormatted())).append("</div>")
+          .append("<table><thead><tr><th>Path</th><th>Status</th><th>Source (bytes)</th><th>Target (bytes)</th></tr></thead><tbody>");
 
-        html.append("<div class='wrap'><table id='tbl'><thead><tr><th>Path</th><th>Status</th><th>Source</th><th>Target</th></tr></thead><tbody>\n");
-        for (FolderSyncEngine.CompareEntry e : safe) {
-            html.append("<tr class='").append(e.status().name()).append("' data-status='").append(e.status().name()).append("'>")
-                .append("<td>").append(escapeHtml(e.relativePath())).append("</td>")
-                .append("<td>").append(e.status().name()).append("</td>")
-                .append("<td class='num'>").append(e.status() == FolderSyncEngine.EntryStatus.FOLDER ? "-" : formatBytes(e.sourceSize())).append("</td>")
-                .append("<td class='num'>").append(e.status() == FolderSyncEngine.EntryStatus.FOLDER ? "-" : formatBytes(e.targetSize())).append("</td>")
-                .append("</tr>\n");
+        for (FolderSyncEngine.CompareEntry e : safeEntries) {
+            sb.append("<tr><td>").append(escapeHtml(e.relativePath())).append("</td>")
+              .append("<td class=\"st ").append(e.status().name()).append("\">").append(e.status().name()).append("</td>")
+              .append("<td>").append(e.sourceSize()).append("</td>")
+              .append("<td>").append(e.targetSize()).append("</td></tr>");
         }
-        html.append("""
-            </tbody></table></div>
-            <script>
-            function applyFlt(){
-              const f=document.getElementById('flt').value;
-              const q=document.getElementById('q').value.toLowerCase();
-              for(const tr of document.querySelectorAll('#tbl tbody tr')){
-                const st=tr.dataset.status;
-                const txt=tr.cells[0].textContent.toLowerCase();
-                let show=true;
-                if(f==='DIFF') show=(st==='CHANGED'||st==='INSERTED'||st==='REMOVED');
-                else if(f!=='ALL') show=(st===f);
-                if(show && q) show=txt.includes(q);
-                tr.style.display=show?'':'none';
-              }
-            }
-            </script>
-            </body></html>
-            """);
-        writeUtf8(out, html.toString());
+        sb.append("</tbody></table></body></html>");
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
 
     public void exportFolderXml(
         Path out,
-        String title,
-        String sourcePath,
-        String targetPath,
+        String sourceName,
+        String targetName,
         List<FolderSyncEngine.CompareEntry> entries
     ) throws IOException {
-        List<FolderSyncEngine.CompareEntry> safe = entries == null ? List.of() : entries;
-        StringBuilder xml = new StringBuilder(8_192);
-        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        xml.append("<folder-report title=\"").append(escapeXml(nonEmpty(title, "Folder Report")))
-            .append("\" source=\"").append(escapeXml(nonEmpty(sourcePath, "")))
-            .append("\" target=\"").append(escapeXml(nonEmpty(targetPath, "")))
-            .append("\" generatedAt=\"").append(escapeXml(TS_FMT.format(LocalDateTime.now())))
-            .append("\" total=\"").append(safe.size()).append("\">\n");
-        for (FolderSyncEngine.CompareEntry e : safe) {
-            xml.append("  <entry path=\"").append(escapeXml(e.relativePath()))
-                .append("\" status=\"").append(escapeXml(e.status().name()))
-                .append("\" sourceSize=\"").append(e.sourceSize())
-                .append("\" targetSize=\"").append(e.targetSize())
-                .append("\" />\n");
+        ensureParentDir(out);
+        List<FolderSyncEngine.CompareEntry> safeEntries = entries == null ? List.of() : entries;
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        sb.append("<folderCompareReport source=\"").append(escapeXml(safeStr(sourceName, "Source")))
+          .append("\" target=\"").append(escapeXml(safeStr(targetName, "Target")))
+          .append("\" generatedAt=\"").append(escapeXml(nowFormatted()))
+          .append("\" count=\"").append(safeEntries.size()).append("\">\n");
+        for (FolderSyncEngine.CompareEntry e : safeEntries) {
+            sb.append("  <entry path=\"").append(escapeXml(e.relativePath()))
+              .append("\" status=\"").append(e.status().name())
+              .append("\" sourceSize=\"").append(e.sourceSize())
+              .append("\" targetSize=\"").append(e.targetSize()).append("\"/>\n");
         }
-        xml.append("</folder-report>\n");
-        writeUtf8(out, xml.toString());
+        sb.append("</folderCompareReport>\n");
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
     }
 
-    private void appendSideBySideRow(StringBuilder html, String rowClass, int lNum, String lText, int rNum, String rText) {
-        html.append("<tr class='").append(rowClass).append("'>")
-            .append("<td class='ln l'>").append(lNum > 0 ? lNum : "").append("</td>")
-            .append("<td class='code l'>").append(escapeHtml(lText)).append("</td>")
-            .append("<td class='ln r sep'>").append(rNum > 0 ? rNum : "").append("</td>")
-            .append("<td class='code r'>").append(escapeHtml(rText)).append("</td>")
-            .append("</tr>\n");
+    private void ensureParentDir(Path out) throws IOException {
+        Path parent = out.toAbsolutePath().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
     }
 
-    private void appendXmlSide(StringBuilder xml, String tag, List<String> lines, int start, int end) {
-        if (lines.isEmpty()) {
-            return;
-        }
-        int from = Math.max(0, Math.min(start, lines.size()));
-        int to = Math.max(from, Math.min(end, lines.size()));
-        if (to <= from) {
-            return;
-        }
-        xml.append("      <").append(tag).append(">\n");
-        for (int i = from; i < to; i++) {
-            xml.append("        <line num=\"").append(i + 1).append("\">")
-                .append(escapeXml(lines.get(i)))
-                .append("</line>\n");
-        }
-        xml.append("      </").append(tag).append(">\n");
+    private static String safeTitle(String title) {
+        return (title == null || title.isBlank()) ? "JMerge Studio Report" : title;
     }
 
-    private String extractContextSnippet(List<String> lines, int start, int end, int context) {
-        if (lines.isEmpty()) {
-            return "";
-        }
-        int s = Math.max(0, Math.min(start, lines.size()));
-        int e = Math.max(s, Math.min(end, lines.size()));
-        int ctxStart = Math.max(0, s - context);
-        int ctxEnd = Math.min(lines.size(), e + context);
-        StringBuilder sb = new StringBuilder();
-        for (int i = ctxStart; i < ctxEnd; i++) {
-            String marker = (i >= s && i < e) ? "> " : "  ";
-            sb.append(String.format(Locale.ROOT, "%s%4d | %s\n", marker, i + 1, lines.get(i)));
-        }
-        return sb.toString();
-    }
-
-    private static List<DiffEngine.DiffBlock> sortBlocks(List<DiffEngine.DiffBlock> blocks) {
-        if (blocks == null || blocks.isEmpty()) {
-            return List.of();
-        }
-        List<DiffEngine.DiffBlock> copy = new ArrayList<>(blocks);
-        copy.sort(Comparator.comparingInt(DiffEngine.DiffBlock::leftStart)
-            .thenComparingInt(DiffEngine.DiffBlock::rightStart));
-        return copy;
-    }
-
-    private static BlockStats countBlocks(List<DiffEngine.DiffBlock> blocks) {
-        int ins = 0, rem = 0, chg = 0, cnf = 0;
-        for (DiffEngine.DiffBlock b : blocks) {
-            switch (b.type()) {
-                case INSERTED -> ins++;
-                case REMOVED -> rem++;
-                case CHANGED -> chg++;
-                case CONFLICT -> cnf++;
-                case UNCHANGED -> {}
-            }
-        }
-        return new BlockStats(ins, rem, chg, cnf);
-    }
-
-    private static String formatRange(int start, int end) {
-        if (end <= start) {
-            return "pos " + (start + 1);
-        }
-        return (start + 1) + "-" + end;
-    }
-
-    private static String formatBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
-        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0));
-        return String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-    }
-
-    private static void writeUtf8(Path out, String content) throws IOException {
-        if (out.getParent() != null) {
-            Files.createDirectories(out.getParent());
-        }
-        Files.writeString(out, content, StandardCharsets.UTF_8);
-    }
-
-    private static String nonEmpty(String value, String fallback) {
+    private static String safeStr(String value, String fallback) {
         return (value == null || value.isBlank()) ? fallback : value;
+    }
+
+    private static String nowFormatted() {
+        return ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z"));
     }
 
     private static String escapeHtml(String s) {
         if (s == null) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 16);
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            switch (ch) {
-                case '&' -> sb.append("&amp;");
-                case '<' -> sb.append("&lt;");
-                case '>' -> sb.append("&gt;");
-                case '"' -> sb.append("&quot;");
-                case '\'' -> sb.append("&#39;");
-                default -> sb.append(ch);
-            }
-        }
-        return sb.toString();
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private static String escapeXml(String s) {
         if (s == null) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 16);
+        StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char ch = s.charAt(i);
-            if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') {
-                continue;
-            }
-            switch (ch) {
-                case '&' -> sb.append("&amp;");
-                case '<' -> sb.append("&lt;");
-                case '>' -> sb.append("&gt;");
-                case '"' -> sb.append("&quot;");
-                case '\'' -> sb.append("&apos;");
-                default -> sb.append(ch);
-            }
-        }
-        return sb.toString();
-    }
-
-    private static String escapeJson(String s) {
-        if (s == null) return "";
-        StringBuilder sb = new StringBuilder(s.length() + 16);
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            switch (ch) {
-                case '\\' -> sb.append("\\\\");
-                case '"' -> sb.append("\\\"");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                case '/' -> {
-                    if (i > 0 && s.charAt(i - 1) == '<') {
-                        sb.append("\\/");
-                    } else {
-                        sb.append('/');
-                    }
-                }
-                case '\u2028' -> sb.append("\\u2028");
-                case '\u2029' -> sb.append("\\u2029");
-                default -> {
-                    if (ch < 0x20) {
-                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) ch));
-                    } else {
-                        sb.append(ch);
-                    }
+            if (ch == '\t' || ch == '\n' || ch == '\r' || ch >= 0x20) {
+                switch (ch) {
+                    case '&' -> sb.append("&amp;");
+                    case '<' -> sb.append("&lt;");
+                    case '>' -> sb.append("&gt;");
+                    case '"' -> sb.append("&quot;");
+                    case '\'' -> sb.append("&apos;");
+                    default -> sb.append(ch);
                 }
             }
         }
         return sb.toString();
     }
-
-    private record BlockStats(int inserted, int removed, int changed, int conflict) {}
 }

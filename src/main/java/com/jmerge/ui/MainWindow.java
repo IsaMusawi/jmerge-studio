@@ -1,5 +1,6 @@
 package com.jmerge.ui;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
 import com.jmerge.core.FolderSyncEngine;
@@ -7,6 +8,9 @@ import com.jmerge.integrations.DatabaseManager;
 import com.jmerge.integrations.ScmClient;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -16,12 +20,24 @@ import javax.swing.JProgressBar;
 import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Insets;
+import java.awt.RenderingHints;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -30,9 +46,11 @@ import java.util.List;
 public class MainWindow extends JFrame {
     private final DatabaseManager db;
     private final JTabbedPane tabs = new JTabbedPane();
-    private final JPanel loadingOverlay = new JPanel(new FlowLayout(FlowLayout.CENTER));
+    private final JPanel loadingOverlay = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 6));
     private final JProgressBar statusProgress = new JProgressBar();
     private final JLabel statusLabel = new JLabel("Siap");
+    private final JLabel statusDot = new JLabel("●");
+    private final JPanel statusBar = new JPanel();
 
     private final FolderCompareView folderView = new FolderCompareView();
     private final DiffEditorView twoWayView = new DiffEditorView(false, true);
@@ -79,10 +97,21 @@ public class MainWindow extends JFrame {
         );
         add(ribbon, BorderLayout.NORTH);
 
-        loadingOverlay.setBackground(new Color(0, 0, 0, 120));
+        // Modern Tab Styling (FlatLaf)
+        tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_TYPE, FlatClientProperties.TABBED_PANE_TAB_TYPE_UNDERLINED);
+        tabs.putClientProperty(FlatClientProperties.TABBED_PANE_SHOW_TAB_SEPARATORS, false);
+        tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_HEIGHT, 36);
+        tabs.putClientProperty(FlatClientProperties.TABBED_PANE_TAB_INSETS, new Insets(4, 14, 4, 14));
+        tabs.setFont(tabs.getFont().deriveFont(Font.PLAIN, 12.5f));
+
+        // Loading Overlay
+        loadingOverlay.setBackground(new Color(30, 41, 59, 230));
+        JLabel overlayText = new JLabel("Memuat sesi...");
+        overlayText.setForeground(Color.WHITE);
         JButton dismissBtn = new JButton("Sembunyikan");
+        dismissBtn.putClientProperty(FlatClientProperties.STYLE, "arc: 6; margin: 2,10,2,10;");
         dismissBtn.addActionListener(e -> loadingOverlay.setVisible(false));
-        loadingOverlay.add(new JLabel("Memuat sesi..."));
+        loadingOverlay.add(overlayText);
         loadingOverlay.add(dismissBtn);
         loadingOverlay.setVisible(false);
 
@@ -91,27 +120,47 @@ public class MainWindow extends JFrame {
         centerWrap.add(loadingOverlay, BorderLayout.SOUTH);
         add(centerWrap, BorderLayout.CENTER);
 
-        JPanel statusBar = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        statusBar.setBorder(BorderFactory.createEtchedBorder());
+        // Modern Status Bar
+        statusBar.setLayout(new BoxLayout(statusBar, BoxLayout.X_AXIS));
+        statusDot.setForeground(new Color(34, 197, 94));
+        statusDot.setFont(statusDot.getFont().deriveFont(10f));
+        statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 12f));
         statusProgress.setIndeterminate(false);
-        JButton showBtn = new JButton("Tampilkan");
+        statusProgress.setPreferredSize(new Dimension(140, 8));
+        statusProgress.setMaximumSize(new Dimension(140, 8));
+
+        JButton showBtn = new JButton("Tampilkan Progress");
+        showBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        showBtn.setFocusable(false);
+        showBtn.setFont(showBtn.getFont().deriveFont(Font.PLAIN, 11.5f));
+        showBtn.putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_BORDERLESS);
+        showBtn.putClientProperty(FlatClientProperties.STYLE, "arc: 6; margin: 2,8,2,8;");
         showBtn.addActionListener(e -> loadingOverlay.setVisible(true));
+
+        statusBar.add(Box.createHorizontalStrut(8));
+        statusBar.add(statusDot);
+        statusBar.add(Box.createHorizontalStrut(6));
         statusBar.add(statusLabel);
+        statusBar.add(Box.createHorizontalGlue());
         statusBar.add(statusProgress);
+        statusBar.add(Box.createHorizontalStrut(8));
         statusBar.add(showBtn);
+        statusBar.add(Box.createHorizontalStrut(6));
         add(statusBar, BorderLayout.SOUTH);
 
-        addLockedTab("Folder", folderView);
-        addLockedTab("Two-Way", twoWayView);
-        addLockedTab("Three-Way", threeWayView);
-        addLockedTab("Media", mediaView);
+        addLockedTab("Folder", TabIcon.FOLDER, folderView);
+        addLockedTab("Two-Way", TabIcon.TWO_WAY, twoWayView);
+        addLockedTab("Three-Way", TabIcon.THREE_WAY, threeWayView);
+        addLockedTab("Media", TabIcon.MEDIA, mediaView);
 
         JPanel queuePlaceholder = new JPanel(new BorderLayout());
         queuePlaceholder.add(
             new JLabel("Antrean perbandingan (QueueDialog) belum diaktifkan.", JLabel.CENTER),
             BorderLayout.CENTER
         );
-        addLockedTab("Queue", queuePlaceholder);
+        addLockedTab("Queue", TabIcon.QUEUE, queuePlaceholder);
+
+        applyWindowTheme();
 
         addWindowListener(new WindowAdapter() {
             @Override
@@ -121,6 +170,18 @@ public class MainWindow extends JFrame {
                 }
             }
         });
+    }
+
+    private void applyWindowTheme() {
+        boolean dark = LinkingCanvas.isDarkTheme();
+        Color border = dark ? new Color(46, 52, 62) : new Color(226, 232, 240);
+        Color statusBg = dark ? new Color(22, 27, 34) : new Color(248, 250, 252);
+
+        statusBar.setBackground(statusBg);
+        statusBar.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(1, 0, 0, 0, border),
+            BorderFactory.createEmptyBorder(4, 4, 4, 4)
+        ));
     }
 
     public void setAppRoot(Path appRoot) {
@@ -143,13 +204,13 @@ public class MainWindow extends JFrame {
         fv.setStatusListener(this::setLoading);
         fv.setOnOpenFileDiff(this::openClosableFileTab);
         managedFolderViews.add(fv);
-        addLockedTab(title, fv);
+        addLockedTab(title, TabIcon.FOLDER, fv);
         tabs.setSelectedComponent(fv);
         return fv;
     }
 
-    private void addLockedTab(String title, JPanel panel) {
-        tabs.addTab(title, panel);
+    private void addLockedTab(String title, TabIcon iconType, JPanel panel) {
+        tabs.addTab(title, new SimpleTabIcon(iconType), panel);
     }
 
     private void addClosableTab(String title, JPanel panel) {
@@ -164,6 +225,7 @@ public class MainWindow extends JFrame {
         closeBtn.setBorderPainted(false);
         closeBtn.setContentAreaFilled(false);
         closeBtn.setFocusable(false);
+        closeBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         closeBtn.setToolTipText("Tutup tab");
         closeBtn.addActionListener(e -> {
             int currentIdx = tabs.indexOfComponent(panel);
@@ -194,6 +256,7 @@ public class MainWindow extends JFrame {
     public void setLoading(boolean visible, String message) {
         Runnable task = () -> {
             statusLabel.setText(message == null ? (visible ? "Memproses..." : "Siap") : message);
+            statusDot.setForeground(visible ? new Color(59, 130, 246) : new Color(34, 197, 94));
             statusProgress.setIndeterminate(visible);
             loadingOverlay.setVisible(visible);
         };
@@ -211,6 +274,7 @@ public class MainWindow extends JFrame {
         try {
             UIManager.setLookAndFeel("light".equals(next) ? new FlatLightLaf() : new FlatDarkLaf());
             SwingUtilities.updateComponentTreeUI(this);
+            applyWindowTheme();
         } catch (Exception ignored) {
         }
     }
@@ -257,7 +321,7 @@ public class MainWindow extends JFrame {
             if (mergeOutput != null && !mergeOutput.isBlank()) {
                 dv.setMergeOutputPath(Path.of(mergeOutput));
             }
-            addLockedTab("Merge CLI", dv);
+            addLockedTab("Merge CLI", TabIcon.THREE_WAY, dv);
             tabs.setSelectedComponent(dv);
             dv.loadFiles(Path.of(mergePaths.get(0)), Path.of(mergePaths.get(1)), Path.of(mergePaths.get(2)));
         } else if (diffPaths != null && diffPaths.size() == 2) {
@@ -271,7 +335,7 @@ public class MainWindow extends JFrame {
             }
             DiffEditorView dv = new DiffEditorView(false, true);
             dv.setStatusListener(this::setLoading);
-            addLockedTab("Diff CLI", dv);
+            addLockedTab("Diff CLI", TabIcon.TWO_WAY, dv);
             tabs.setSelectedComponent(dv);
             dv.loadFiles(Path.of(diffPaths.get(0)), null, Path.of(diffPaths.get(1)));
         } else if (positional != null && positional.size() == 3) {
@@ -292,7 +356,7 @@ public class MainWindow extends JFrame {
             if (mergeOutput != null && !mergeOutput.isBlank()) {
                 dv.setMergeOutputPath(Path.of(mergeOutput));
             }
-            addLockedTab("Merge CLI", dv);
+            addLockedTab("Merge CLI", TabIcon.THREE_WAY, dv);
             tabs.setSelectedComponent(dv);
             dv.loadFiles(Path.of(positional.get(0)), Path.of(positional.get(1)), Path.of(positional.get(2)));
         } else if (positional != null && positional.size() == 2) {
@@ -313,10 +377,52 @@ public class MainWindow extends JFrame {
             } else {
                 DiffEditorView dv = new DiffEditorView(false, true);
                 dv.setStatusListener(this::setLoading);
-                addLockedTab("Diff CLI", dv);
+                addLockedTab("Diff CLI", TabIcon.TWO_WAY, dv);
                 tabs.setSelectedComponent(dv);
                 dv.loadFiles(p0, null, p1);
             }
+        }
+    }
+
+    private enum TabIcon { FOLDER, TWO_WAY, THREE_WAY, MEDIA, QUEUE }
+
+    private static class SimpleTabIcon implements Icon {
+        private final TabIcon type;
+        SimpleTabIcon(TabIcon type) { this.type = type; }
+
+        @Override public int getIconWidth() { return 14; }
+        @Override public int getIconHeight() { return 14; }
+
+        @Override
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            boolean dark = LinkingCanvas.isDarkTheme();
+            g2.setColor(dark ? new Color(148, 163, 184) : new Color(100, 116, 139));
+            g2.setStroke(new BasicStroke(1.3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+
+            switch (type) {
+                case FOLDER -> g2.draw(new RoundRectangle2D.Float(x + 1f, y + 3f, 12f, 9f, 2f, 2f));
+                case TWO_WAY -> {
+                    g2.draw(new Rectangle2D.Float(x + 1f, y + 2f, 5f, 10f));
+                    g2.draw(new Rectangle2D.Float(x + 8f, y + 2f, 5f, 10f));
+                }
+                case THREE_WAY -> {
+                    g2.draw(new Rectangle2D.Float(x + 1f, y + 2f, 3f, 10f));
+                    g2.draw(new Rectangle2D.Float(x + 5.5f, y + 2f, 3f, 10f));
+                    g2.draw(new Rectangle2D.Float(x + 10f, y + 2f, 3f, 10f));
+                }
+                case MEDIA -> {
+                    g2.draw(new RoundRectangle2D.Float(x + 1f, y + 2f, 12f, 10f, 2f, 2f));
+                    g2.fill(new Ellipse2D.Float(x + 3f, y + 4f, 2f, 2f));
+                }
+                case QUEUE -> {
+                    g2.draw(new Line2D.Float(x + 2f, y + 3.5f, x + 12f, y + 3.5f));
+                    g2.draw(new Line2D.Float(x + 2f, y + 7f, x + 12f, y + 7f));
+                    g2.draw(new Line2D.Float(x + 2f, y + 10.5f, x + 9f, y + 10.5f));
+                }
+            }
+            g2.dispose();
         }
     }
 }

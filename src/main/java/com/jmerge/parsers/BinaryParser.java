@@ -1,70 +1,45 @@
 package com.jmerge.parsers;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 public class BinaryParser {
+    private static final int BYTES_PER_LINE = 16;
 
-    public static final int BYTES_PER_ROW = 16;
-
-    public record HexDiffRow(
-        long offset,
-        byte[] leftBytes,
-        byte[] rightBytes,
-        boolean[] diffMask,
-        boolean hasDiff
-    ) {}
-
-    public record BinaryDiffResult(
-        List<HexDiffRow> rows,
-        long leftSize,
-        long rightSize,
-        long offset,
-        int maxBytes,
-        long diffByteCountInSlice,
-        List<Integer> diffRowIndices,
-        boolean truncated
+    public record HexDiffResult(
+        String leftHex,
+        String rightHex,
+        List<Integer> diffLineIndices,
+        long leftFileSize,
+        long rightFileSize,
+        int comparedBytes,
+        long diffByteCount,
+        boolean leftTruncated,
+        boolean rightTruncated,
+        String leftSha256,
+        String rightSha256,
+        boolean fullContentIdentical
     ) {}
 
     public String toHexDump(Path file, int maxBytes) throws IOException {
-        if (file == null || !Files.isRegularFile(file) || maxBytes <= 0) {
+        if (file == null || !Files.isRegularFile(file)) {
             return "";
         }
+        int limit = Math.max(0, maxBytes);
         long fileSize = Files.size(file);
-        byte[] data = readSlice(file, 0L, maxBytes);
-        StringBuilder sb = new StringBuilder(data.length * 4 + 64);
-
-        for (int i = 0; i < data.length; i += BYTES_PER_ROW) {
-            int count = Math.min(BYTES_PER_ROW, data.length - i);
-            sb.append(String.format(Locale.ROOT, "%08X  ", i));
-            StringBuilder ascii = new StringBuilder(BYTES_PER_ROW);
-            for (int j = 0; j < BYTES_PER_ROW; j++) {
-                if (j < count) {
-                    int v = data[i + j] & 0xFF;
-                    sb.append(String.format(Locale.ROOT, "%02X ", v));
-                    ascii.append((v >= 32 && v < 127) ? (char) v : '.');
-                } else {
-                    sb.append("   ");
-                    ascii.append(' ');
-                }
-                if (j == 7) {
-                    sb.append(' ');
-                }
-            }
-            sb.append(" |").append(ascii).append("|\n");
-        }
+        byte[] data = readPrefixBytes(file, limit);
+        StringBuilder sb = formatBytes(data);
         if (fileSize > data.length) {
             sb.append(String.format(
                 Locale.ROOT,
-                "... (dipotong: menampilkan %,d dari %,d byte)\n",
+                "%n... [terpotong: menampilkan %,d dari %,d byte]",
                 data.length,
                 fileSize
             ));
@@ -72,111 +47,172 @@ public class BinaryParser {
         return sb.toString();
     }
 
-    public byte[] readSlice(Path file, long offset, int maxBytes) throws IOException {
-        if (file == null || !Files.isRegularFile(file) || maxBytes <= 0) {
-            return new byte[0];
-        }
-        long safeOffset = Math.max(0L, offset);
-        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
-            long size = ch.size();
-            if (safeOffset >= size) {
-                return new byte[0];
-            }
-            int toRead = (int) Math.min(size - safeOffset, maxBytes);
-            byte[] buffer = new byte[toRead];
-            ByteBuffer bb = ByteBuffer.wrap(buffer);
-            ch.position(safeOffset);
-            while (bb.hasRemaining()) {
-                int n = ch.read(bb);
-                if (n < 0) {
-                    break;
-                }
-            }
-            int actual = bb.position();
-            return actual == buffer.length ? buffer : Arrays.copyOf(buffer, actual);
-        }
-    }
+    public HexDiffResult compareHex(Path leftFile, Path rightFile, int maxBytes) throws IOException {
+        int limit = Math.max(0, maxBytes);
+        boolean hasLeft = leftFile != null && Files.isRegularFile(leftFile);
+        boolean hasRight = rightFile != null && Files.isRegularFile(rightFile);
 
-    public BinaryDiffResult compareSlices(Path leftPath, Path rightPath, long offset, int maxBytes) throws IOException {
-        long safeOffset = Math.max(0L, offset);
-        int safeLimit = Math.max(BYTES_PER_ROW, maxBytes);
+        long leftSize = hasLeft ? Files.size(leftFile) : 0L;
+        long rightSize = hasRight ? Files.size(rightFile) : 0L;
 
-        long leftSize = (leftPath != null && Files.isRegularFile(leftPath)) ? Files.size(leftPath) : 0L;
-        long rightSize = (rightPath != null && Files.isRegularFile(rightPath)) ? Files.size(rightPath) : 0L;
+        byte[] leftBytes = hasLeft ? readPrefixBytes(leftFile, limit) : new byte[0];
+        byte[] rightBytes = hasRight ? readPrefixBytes(rightFile, limit) : new byte[0];
 
-        byte[] left = readSlice(leftPath, safeOffset, safeLimit);
-        byte[] right = readSlice(rightPath, safeOffset, safeLimit);
+        boolean leftTruncated = hasLeft && leftSize > leftBytes.length;
+        boolean rightTruncated = hasRight && rightSize > rightBytes.length;
 
-        int sliceLen = Math.max(left.length, right.length);
-        int rowCount = (sliceLen + BYTES_PER_ROW - 1) / BYTES_PER_ROW;
+        String leftSha = hasLeft ? computeSha256(leftFile) : "";
+        String rightSha = hasRight ? computeSha256(rightFile) : "";
+        boolean fullIdentical = hasLeft && hasRight && leftSize == rightSize && leftSha.equals(rightSha);
 
-        List<HexDiffRow> rows = new ArrayList<>(Math.max(1, rowCount));
-        List<Integer> diffRows = new ArrayList<>();
+        int maxLen = Math.max(leftBytes.length, rightBytes.length);
+        List<Integer> diffLines = new ArrayList<>();
         long diffBytes = 0L;
 
-        for (int r = 0; r < rowCount; r++) {
-            int start = r * BYTES_PER_ROW;
-            int lEnd = Math.min(left.length, start + BYTES_PER_ROW);
-            int rEnd = Math.min(right.length, start + BYTES_PER_ROW);
+        StringBuilder leftSb = new StringBuilder(Math.max(64, (leftBytes.length / BYTES_PER_LINE + 1) * 78));
+        StringBuilder rightSb = new StringBuilder(Math.max(64, (rightBytes.length / BYTES_PER_LINE + 1) * 78));
 
-            byte[] lRow = start < lEnd ? Arrays.copyOfRange(left, start, lEnd) : new byte[0];
-            byte[] rRow = start < rEnd ? Arrays.copyOfRange(right, start, rEnd) : new byte[0];
-            int maxCols = Math.max(lRow.length, rRow.length);
-
-            boolean[] mask = new boolean[BYTES_PER_ROW];
-            boolean rowHasDiff = false;
-            for (int c = 0; c < maxCols; c++) {
-                boolean hasL = c < lRow.length;
-                boolean hasR = c < rRow.length;
-                boolean diff = !hasL || !hasR || lRow[c] != rRow[c];
-                if (diff) {
-                    mask[c] = true;
-                    rowHasDiff = true;
+        int lineIdx = 0;
+        for (int offset = 0; offset < maxLen; offset += BYTES_PER_LINE) {
+            boolean lineHasDiff = false;
+            int lineEnd = Math.min(maxLen, offset + BYTES_PER_LINE);
+            for (int i = offset; i < lineEnd; i++) {
+                boolean presentL = i < leftBytes.length;
+                boolean presentR = i < rightBytes.length;
+                if (presentL != presentR || (presentL && leftBytes[i] != rightBytes[i])) {
                     diffBytes++;
+                    lineHasDiff = true;
                 }
             }
-
-            if (rowHasDiff) {
-                diffRows.add(r);
+            if (lineHasDiff) {
+                diffLines.add(lineIdx);
             }
-            rows.add(new HexDiffRow(safeOffset + start, lRow, rRow, mask, rowHasDiff));
+
+            if (offset < leftBytes.length) {
+                appendHexLine(leftSb, offset, leftBytes, offset, Math.min(BYTES_PER_LINE, leftBytes.length - offset));
+            } else {
+                appendEmptyLine(leftSb, offset);
+            }
+
+            if (offset < rightBytes.length) {
+                appendHexLine(rightSb, offset, rightBytes, offset, Math.min(BYTES_PER_LINE, rightBytes.length - offset));
+            } else {
+                appendEmptyLine(rightSb, offset);
+            }
+            lineIdx++;
         }
 
-        boolean truncated = (safeOffset + safeLimit < leftSize) || (safeOffset + safeLimit < rightSize);
-        return new BinaryDiffResult(rows, leftSize, rightSize, safeOffset, safeLimit, diffBytes, diffRows, truncated);
+        if (maxLen == 0) {
+            leftSb.append(hasLeft ? "(file kosong)" : "(tidak ada file Left)");
+            rightSb.append(hasRight ? "(file kosong)" : "(tidak ada file Right)");
+        } else {
+            if (leftTruncated) {
+                leftSb.append(String.format(
+                    Locale.ROOT,
+                    "... [terpotong: menampilkan %,d dari %,d byte]",
+                    leftBytes.length,
+                    leftSize
+                ));
+            }
+            if (rightTruncated) {
+                rightSb.append(String.format(
+                    Locale.ROOT,
+                    "... [terpotong: menampilkan %,d dari %,d byte]",
+                    rightBytes.length,
+                    rightSize
+                ));
+            }
+        }
+
+        return new HexDiffResult(
+            leftSb.toString(),
+            rightSb.toString(),
+            diffLines,
+            leftSize,
+            rightSize,
+            maxLen,
+            diffBytes,
+            leftTruncated,
+            rightTruncated,
+            leftSha,
+            rightSha,
+            fullIdentical
+        );
     }
 
-    public static String formatOffset(long offset) {
-        return String.format(Locale.ROOT, "%08X", Math.max(0L, offset));
-    }
-
-    public static String formatHexRow(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
+    public String computeSha256(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(BYTES_PER_ROW * 3);
-        for (int i = 0; i < BYTES_PER_ROW; i++) {
-            if (i < bytes.length) {
-                sb.append(String.format(Locale.ROOT, "%02X ", bytes[i] & 0xFF));
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            try (InputStream is = Files.newInputStream(file)) {
+                int read;
+                while ((read = is.read(buf)) >= 0) {
+                    md.update(buf, 0, read);
+                }
+            }
+            byte[] digest = md.digest();
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 tidak tersedia pada JVM", ex);
+        }
+    }
+
+    private byte[] readPrefixBytes(Path file, int maxBytes) throws IOException {
+        if (maxBytes <= 0) {
+            return new byte[0];
+        }
+        try (InputStream is = Files.newInputStream(file)) {
+            return is.readNBytes(maxBytes);
+        }
+    }
+
+    private StringBuilder formatBytes(byte[] data) {
+        StringBuilder sb = new StringBuilder(Math.max(64, (data.length / BYTES_PER_LINE + 1) * 78));
+        for (int i = 0; i < data.length; i += BYTES_PER_LINE) {
+            appendHexLine(sb, i, data, i, Math.min(BYTES_PER_LINE, data.length - i));
+        }
+        return sb;
+    }
+
+    private void appendHexLine(StringBuilder sb, long offset, byte[] data, int start, int length) {
+        sb.append(String.format(Locale.ROOT, "%08X  ", offset));
+        for (int j = 0; j < BYTES_PER_LINE; j++) {
+            if (j == 8) {
+                sb.append(' ');
+            }
+            if (j < length) {
+                sb.append(String.format(Locale.ROOT, "%02X ", data[start + j]));
             } else {
                 sb.append("   ");
             }
-            if (i == 7) {
+        }
+        sb.append(" |");
+        for (int j = 0; j < BYTES_PER_LINE; j++) {
+            if (j < length) {
+                int c = data[start + j] & 0xFF;
+                sb.append(c >= 32 && c < 127 ? (char) c : '.');
+            } else {
                 sb.append(' ');
             }
         }
-        return sb.toString();
+        sb.append("|\n");
     }
 
-    public static String formatAsciiRow(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
-            return "";
+    private void appendEmptyLine(StringBuilder sb, long offset) {
+        sb.append(String.format(Locale.ROOT, "%08X  ", offset));
+        for (int j = 0; j < BYTES_PER_LINE; j++) {
+            if (j == 8) {
+                sb.append(' ');
+            }
+            sb.append("-- ");
         }
-        StringBuilder sb = new StringBuilder(BYTES_PER_ROW);
-        for (byte b : bytes) {
-            int v = b & 0xFF;
-            sb.append((v >= 32 && v < 127) ? (char) v : '.');
-        }
-        return sb.toString();
+        sb.append(" |                |\n");
     }
 }

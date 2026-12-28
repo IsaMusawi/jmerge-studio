@@ -11,6 +11,8 @@ import java.util.List;
 
 public class DiffEngine {
 
+    public static final String VOID_FILLER = "";
+
     private static final int MAX_INLINE_LINES_PER_SIDE = 80;
     private static final int MAX_INLINE_CHARS_SINGLE_LINE = 2_500;
     private static final int MAX_INLINE_CHARS_MULTI_LINE = 8_000;
@@ -25,13 +27,133 @@ public class DiffEngine {
         int rightEnd,
         int baseStart,
         int baseEnd
-    ) {}
+    ) {
+        public int leftCount() {
+            return Math.max(0, leftEnd - leftStart);
+        }
+
+        public int rightCount() {
+            return Math.max(0, rightEnd - rightStart);
+        }
+
+        public int baseCount() {
+            return Math.max(0, baseEnd - baseStart);
+        }
+    }
 
     public record MergeResult(List<String> mergedLines, List<DiffBlock> blocks, int conflictCount) {}
 
     public record InlineSpan(int lineOffset, int startCol, int endCol, ChangeType type) {}
 
     public record InlineDiffResult(List<InlineSpan> leftSpans, List<InlineSpan> rightSpans) {}
+
+    public record AlignedTwoWay(
+        List<String> leftAlignedLines,
+        List<String> rightAlignedLines,
+        List<DiffBlock> alignedBlocks,
+        List<Boolean> leftIsFiller,
+        List<Boolean> rightIsFiller
+    ) {}
+
+    public AlignedTwoWay buildAlignedTwoWay(
+        List<String> leftRaw,
+        List<String> rightRaw,
+        List<DiffBlock> rawBlocks
+    ) {
+        List<String> safeLeft = leftRaw == null ? List.of() : leftRaw;
+        List<String> safeRight = rightRaw == null ? List.of() : rightRaw;
+        List<DiffBlock> blocks = rawBlocks == null ? List.of() : rawBlocks;
+
+        List<String> leftOut = new ArrayList<>();
+        List<String> rightOut = new ArrayList<>();
+        List<Boolean> leftFiller = new ArrayList<>();
+        List<Boolean> rightFiller = new ArrayList<>();
+        List<DiffBlock> alignedBlocks = new ArrayList<>(blocks.size());
+
+        int lCur = 0;
+        int rCur = 0;
+
+        for (DiffBlock b : blocks) {
+            int lStart = Math.max(lCur, Math.min(b.leftStart(), safeLeft.size()));
+            int lEnd = Math.max(lStart, Math.min(b.leftEnd(), safeLeft.size()));
+            int rStart = Math.max(rCur, Math.min(b.rightStart(), safeRight.size()));
+            int rEnd = Math.max(rStart, Math.min(b.rightEnd(), safeRight.size()));
+
+            int common = Math.min(lStart - lCur, rStart - rCur);
+            for (int k = 0; k < common; k++) {
+                leftOut.add(safeLeft.get(lCur + k));
+                rightOut.add(safeRight.get(rCur + k));
+                leftFiller.add(false);
+                rightFiller.add(false);
+            }
+            lCur += common;
+            rCur += common;
+
+            while (lCur < lStart || rCur < rStart) {
+                if (lCur < lStart) {
+                    leftOut.add(safeLeft.get(lCur++));
+                    leftFiller.add(false);
+                } else {
+                    leftOut.add("");
+                    leftFiller.add(true);
+                }
+                if (rCur < rStart) {
+                    rightOut.add(safeRight.get(rCur++));
+                    rightFiller.add(false);
+                } else {
+                    rightOut.add("");
+                    rightFiller.add(true);
+                }
+            }
+
+            int alignedStart = leftOut.size();
+            int lCount = lEnd - lStart;
+            int rCount = rEnd - rStart;
+            int maxCount = Math.max(lCount, rCount);
+
+            for (int i = 0; i < maxCount; i++) {
+                if (i < lCount) {
+                    leftOut.add(safeLeft.get(lStart + i));
+                    leftFiller.add(false);
+                } else {
+                    leftOut.add("");
+                    leftFiller.add(true);
+                }
+                if (i < rCount) {
+                    rightOut.add(safeRight.get(rStart + i));
+                    rightFiller.add(false);
+                } else {
+                    rightOut.add("");
+                    rightFiller.add(true);
+                }
+            }
+
+            int alignedEnd = leftOut.size();
+            alignedBlocks.add(new DiffBlock(b.type(), alignedStart, alignedEnd, alignedStart, alignedEnd, b.baseStart(), b.baseEnd()));
+
+            lCur = lEnd;
+            rCur = rEnd;
+        }
+
+        while (lCur < safeLeft.size() || rCur < safeRight.size()) {
+            if (lCur < safeLeft.size()) {
+                leftOut.add(safeLeft.get(lCur++));
+                leftFiller.add(false);
+            } else {
+                leftOut.add("");
+                leftFiller.add(true);
+            }
+            if (rCur < safeRight.size()) {
+                rightOut.add(safeRight.get(rCur++));
+                rightFiller.add(false);
+            } else {
+                rightOut.add("");
+                rightFiller.add(true);
+            }
+        }
+
+        return new AlignedTwoWay(leftOut, rightOut, alignedBlocks, leftFiller, rightFiller);
+    }
 
     public List<DiffBlock> diffTwoWay(
         List<String> leftRaw,
@@ -199,8 +321,8 @@ public class DiffEngine {
                             if (tEnd > tStart) rightSpans.add(new InlineSpan(row, tStart, tEnd, ChangeType.INSERTED));
                         }
                         case CHANGE -> {
-                            if (sEnd > sStart) leftSpans.add(new InlineSpan(row, sStart, sEnd, ChangeType.CHANGED));
-                            if (tEnd > tStart) rightSpans.add(new InlineSpan(row, tStart, tEnd, ChangeType.CHANGED));
+                            if (sEnd > sStart) leftSpans.add(new InlineSpan(row, sStart, sEnd, ChangeType.REMOVED));
+                            if (tEnd > tStart) rightSpans.add(new InlineSpan(row, tStart, tEnd, ChangeType.INSERTED));
                         }
                         case EQUAL -> {}
                     }
@@ -228,8 +350,8 @@ public class DiffEngine {
                 case DELETE -> addSpansFromFlatRange(leftLines, leftStarts, sStart, sEnd, ChangeType.REMOVED, leftSpans);
                 case INSERT -> addSpansFromFlatRange(rightLines, rightStarts, tStart, tEnd, ChangeType.INSERTED, rightSpans);
                 case CHANGE -> {
-                    addSpansFromFlatRange(leftLines, leftStarts, sStart, sEnd, ChangeType.CHANGED, leftSpans);
-                    addSpansFromFlatRange(rightLines, rightStarts, tStart, tEnd, ChangeType.CHANGED, rightSpans);
+                    addSpansFromFlatRange(leftLines, leftStarts, sStart, sEnd, ChangeType.REMOVED, leftSpans);
+                    addSpansFromFlatRange(rightLines, rightStarts, tStart, tEnd, ChangeType.INSERTED, rightSpans);
                 }
                 case EQUAL -> {}
             }
@@ -533,12 +655,20 @@ public class DiffEngine {
         };
     }
 
-    public static String getCleanText(String rawWithVoidFillers) {
-        if (rawWithVoidFillers == null) return "";
-        StringBuilder sb = new StringBuilder(rawWithVoidFillers.length());
-        for (String line : rawWithVoidFillers.split("\n", -1)) {
-            if (!line.equals("\u0000VOID_FILLER\u0000")) {
-                sb.append(line).append('\n');
+    public static String getCleanText(String rawText) {
+        if (rawText == null) return "";
+        return rawText;
+    }
+
+    public static String getCleanText(String rawText, List<Boolean> fillerMask) {
+        if (rawText == null) return "";
+        if (fillerMask == null || fillerMask.isEmpty()) return rawText;
+        String[] lines = rawText.split("\n", -1);
+        StringBuilder sb = new StringBuilder(rawText.length());
+        for (int i = 0; i < lines.length; i++) {
+            boolean isFiller = i < fillerMask.size() && Boolean.TRUE.equals(fillerMask.get(i));
+            if (!isFiller) {
+                sb.append(lines[i]).append('\n');
             }
         }
         if (sb.length() > 0) sb.setLength(sb.length() - 1);
